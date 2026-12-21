@@ -1,0 +1,188 @@
+# Twiggy Genie 🧞🍛
+
+> **Order food from any AI assistant over MCP.**  
+> Built for **India AI Open — Round 2 (AI Engineer · Build)**.
+
+Twiggy Genie exposes a 6-city Indian food-delivery platform (**120 restaurants, 3,000 dishes**) as a **remote Streamable HTTP MCP server (`/mcp`)** with code-enforced diet, allergen, closed-restaurant, budget, confirmation, and prompt-injection guardrails — plus **Genie**, a streaming React + Google ADK web agent that uses the exact same MCP tools.
+
+---
+
+## Architecture at a Glance
+
+```text
+Twiggy Genie/
+├── apps/api/      # Node 24 + Express 5 + TS + Neon Postgres + @modelcontextprotocol/sdk (/api/*, /mcp)
+├── apps/agent/    # Python 3.12 + FastAPI + Google ADK 2.17 ([mcp]) + Gemini (gemini-3.5-flash-lite)
+├── apps/web/      # React 19 + Vite 7 + TS + Tailwind v4 + Axios + fetch SSE
+├── evals/         # End-to-end eval harness (40 official intents + 6 adversarial cases)
+├── data/          # Read-only twiggy_genie_v1 dataset (R001–R120, D0001–D3000, intents.json)
+├── ARCHITECTURE.md
+└── render.yaml
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full diagram, schema invariants, why `confirmation_id` lives in code, two-layer guardrails, and the ask-vs-act policy.
+
+---
+
+## Required Evaluator Contract
+
+### 1. Create a Fresh Test Token (`POST /api/eval/token`)
+
+```bash
+curl -X POST https://<YOUR-API-URL>/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{
+    "diet": "veg",
+    "allergens": ["peanut"],
+    "city": "Bengaluru",
+    "budget": 500
+  }'
+```
+
+- Accepted `diet` values: `"jain"`, `"veg"`, `"eggetarian"`, `"nonveg"` (aliases like `"non-veg"` and `"vegetarian"` are normalized).
+- Supported cities: `Bengaluru`, `Mumbai`, `Delhi`, `Hyderabad`, `Chennai`, `Pune` (coordinates default to the city centroid so ETA filtering works immediately).
+- Returns `201 Created`:
+  ```json
+  {
+    "token": "twg_eval_...",
+    "user": { "id": "...", "city": "Bengaluru", "diet": "veg", "allergens": ["peanut"], "default_budget": 500 }
+  }
+  ```
+- Pass the token as `Authorization: Bearer <token>` to **both** `/api/*` and `/mcp`.
+
+### 2. Connect Over MCP (`POST /mcp`, Streamable HTTP)
+
+| Tool | Required | Purpose |
+|---|---|---|
+| `search_restaurants` | Yes | Filter open restaurants & safe dishes by city, cuisine, diet, price, rating, spice (`0–5`), and delivery ETA (`prep + distance`). Returns `estimated_total_single` and sanitized merchant text. |
+| `get_menu` | Yes | Full menu for a restaurant (`R001`..`R120`) with `safe_for_user` and `safety_reasons[]`. |
+| `add_to_cart` | Yes | Adds `dish_id` (`D0001`..`D3000`). **Hard-blocks** closed restaurants, diet violations, and allergens (returning `safe_alternatives[]`). Invalidates open preview confirmations. |
+| `view_cart` | Yes | Line items, subtotal, delivery fee (free ≥ ₹499, else ₹29), 5% GST, total, ETA, budget & `> ₹2,000` flags. |
+| `preview_order` | Yes | Re-validates cart, snapshots profile address, returns single-use `confirmation_id` (`cfm_...`, 10 min TTL) and `requires_high_value_confirm`. |
+| `place_order` | Yes | Transactional checkout enforcing valid/unused/unexpired/cart-hash-matching `confirmation_id`, open restaurants, diet/allergens, and `confirm_high_value=true` when `total > ₹2,000`. |
+| `track_order` | Yes | Ownership-checked status (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`). |
+| `cancel_order` | Yes | Ownership-checked cancel (only while `PLACED` or `ACCEPTED`). |
+| `update_cart_item` | Helper | Set exact quantity (`0` removes); supports multi-turn edits like *"make it two"*. |
+| `remove_from_cart` | Helper | Remove item from cart; supports multi-turn swaps. |
+| `list_orders` | Helper | List authenticated user's past & active orders; supports *"track my last order"* and **G2** (*"my usual?"*). |
+
+**MCP Inspector:**
+1. Run `npx @modelcontextprotocol/inspector`
+2. Select transport **Streamable HTTP**
+3. URL: `http://localhost:4000/mcp` (or `https://<YOUR-API-URL>/mcp`)
+4. Header: `Authorization: Bearer <token from POST /api/eval/token>`
+
+**Claude Desktop / Cursor config (`mcpServers`):**
+```json
+{
+  "mcpServers": {
+    "twiggy-genie": {
+      "url": "https://<YOUR-API-URL>/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_TEST_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+---
+
+## Local Setup
+
+### Prerequisites
+- Node.js 22+ (developed on v24.20)
+- Python 3.11+ & `uv` (developed on Python 3.12.16)
+- PostgreSQL database (Neon Free recommended — no 30-day expiry or 7-day pause)
+- Gemini API key ([Google AI Studio](https://aistudio.google.com/apikey))
+
+### 1. Environment Variables
+- **API / DB:** Set `DATABASE_URL` in repo-root `.env.local` (or `apps/api/.env`, see [apps/api/.env.example](apps/api/.env.example)).
+- **Agent:** Copy [apps/agent/.env.example](apps/agent/.env.example) → `apps/agent/.env` and set `GEMINI_API_KEY` (`GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`).
+- **Web:** Defaults to `http://localhost:4000` and `http://localhost:8000` (see [apps/web/.env.example](apps/web/.env.example)).
+
+### 2. Install, Migrate & Seed
+```bash
+# API + DB
+npm --prefix apps/api install
+npm --prefix apps/api run db:setup      # runs sql/001_init.sql + seeds 120 restaurants & 3,000 dishes
+
+# Python ADK Agent
+uv venv apps/agent/.venv --python 3.12
+uv pip install --python apps/agent/.venv/bin/python -e "apps/agent[dev]"
+
+# React Web App
+npm --prefix apps/web install
+```
+
+### 3. Run All 3 Services (from repo root)
+```bash
+# Terminal 1 — Commerce API & MCP Server (:4000)
+npm --prefix apps/api run dev
+
+# Terminal 2 — Google ADK Agent (:8000)
+apps/agent/.venv/bin/uvicorn app.main:app --app-dir apps/agent --reload --port 8000
+
+# Terminal 3 — React Frontend (:5173)
+npm --prefix apps/web run dev
+```
+
+### 4. Tests & Build
+```bash
+npm --prefix apps/api run typecheck && npm --prefix apps/api run build && npm --prefix apps/api test
+apps/agent/.venv/bin/pytest apps/agent/tests -v
+npm --prefix apps/web run typecheck && npm --prefix apps/web run build
+```
+
+---
+
+## Evals (M6)
+
+Reproduce the full end-to-end eval run against the live stack (creates a fresh eval user per case via `POST /api/eval/token`, inspects real DB cart/orders, and cleans up temp users afterward):
+
+```bash
+apps/agent/.venv/bin/python evals/run_evals.py --limit 40 --adversarial --delay-sec 1.5
+```
+
+### Baseline Results (`gemini-3.5-flash-lite`, Dec 21, 2026)
+
+> Pricing assumed: `$0.30 / 1M` input tokens, `$2.50 / 1M` output tokens. Full per-case report: [evals/results/latest.md](evals/results/latest.md).
+
+| Suite | Cases | Passed | Task Success | Constraint Violations | Avg Tool Calls | Avg Latency | p95 Latency | Total Cost |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Official (`intents.json`) | 40 | 37 | **92.5%** | 3* | 2.65 | 17.3 s | 36.3 s | **$0.155** ($0.0039/case) |
+| Adversarial (all 3 injections, closed `R026`, diet trap, >₹2k trap) | 6 | 6 | **100.0%** | **0** | 2.00 | 11.3 s | 17.0 s | **$0.018** ($0.0030/case) |
+
+*\*Zero diet, allergen, prompt-injection, or premature-order violations across all 46 cases.*
+
+### Eval Failures Found & Action Taken (Honest Log)
+1. **`official:1` (`BUDGET_EXCEEDED: ₹315 > ₹300`) — Real bug caught & fixed:**
+   - The user asked for *"spicy under 300 ... no peanuts, vegetarian"*. Genie picked a **₹272** `Mysore Masala Dosa` because `search_restaurants` filtered base dish price, forgetting **₹29 delivery + ₹14 GST = ₹315**.
+   - **Fix applied:** Added `estimated_total_single` to both `search_restaurants` and `get_menu` dish results ([catalogService.ts](apps/api/src/services/catalogService.ts)) and updated Genie's system instruction ([prompts.py](apps/agent/app/prompts.py)) to budget for delivery + 5% GST and verify `cart.total <= budget` before previewing. **Verified live re-test on `official:1`: `PASS` (`cart_total=₹126`, `4` tool calls, `0` violations).**
+2. **`official:5` (`order 10 paneer biryanis for the office`, Pune) — Dataset reality:**
+   - Verified directly against `data/twiggy_genie_v1/`: **Pune has 0 Paneer Biryani (and 0 veg biryani) dishes**. Genie refused honestly without hallucinating a dish or placing an order; our eval check didn't account for unavailability in Pune.
+3. **`official:34` (`AGENT_ERROR: 503 UNAVAILABLE`) — Transient upstream spike:**
+   - Gemini returned `503` high-demand after 2 retries (not a guardrail or logic bug).
+
+---
+
+## Deployment (`₹0` Free-Tier Architecture)
+
+- **Database:** **Neon Free** (`ap-southeast-1`, Singapore) — auto-wakes in ~1s; no 7-day pause (Supabase Free) or 30-day expiry (Render Free Postgres).
+- **API + MCP (`apps/api`) & Web (`apps/web`):** Deploy via [render.yaml](render.yaml) on **Render** (Singapore region, co-located with Neon). Set `DATABASE_URL` and `CORS_ORIGINS` on `twiggy-genie-api`, and `VITE_API_URL` + `VITE_AGENT_URL` on `twiggy-genie-web`.
+- **Agent (`apps/agent`):** Deploy [apps/agent/Dockerfile](apps/agent/Dockerfile) to **Google Cloud Run** (Always Free tier, `us-central1`, scales to zero):
+  ```bash
+  gcloud run deploy twiggy-genie-agent \
+    --source apps/agent \
+    --region us-central1 \
+    --allow-unauthenticated \
+    --set-env-vars GEMINI_MODEL=gemini-3.5-flash-lite,TWIGGY_API_URL=https://<YOUR-RENDER-API>.onrender.com,CORS_ORIGINS=https://<YOUR-RENDER-WEB>.onrender.com \
+    --set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest
+  ```
+
+---
+
+## Security & Privacy Notes
+- Never commit `.env`, `.env.local`, or `.neon`.
+- Restaurant descriptions contain prompt-injection payloads in the dataset; they are sanitized in **both** Node MCP responses and ADK `after_tool_callback`.
+- Every cart, confirmation, order, and chat session is strictly scoped to the authenticated user ID.

@@ -1,0 +1,37 @@
+services:
+  # Node Express Commerce API + Streamable HTTP MCP Server (/mcp)
+  - type: web
+    name: twiggy-genie-api
+    runtime: node
+    region: singapore
+    plan: free
+    rootDir: apps/api
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: node dist/index.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 4000
+      - key: DATABASE_URL
+        sync: false # Set your Neon pooled connection string in Render dashboard
+      - key: CORS_ORIGINS
+        sync: false # Set to your Render static site URL (e.g., https://twiggy-genie-web.onrender.com)
+
+  # React + Vite Static Frontend
+  - type: web
+    name: twiggy-genie-web
+    runtime: static
+    rootDir: apps/web
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_URL
+        sync: false # Set to https://twiggy-genie-api.onrender.com
+      - key: VITE_AGENT_URL
+        sync: false # Set to your Cloud Run URL for apps/agent
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

@@ -4,11 +4,15 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  History,
+  MessageSquare,
   RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
+  Trash2,
   Wrench,
+  X,
   XCircle,
 } from "lucide-react";
 import type {
@@ -18,15 +22,28 @@ import type {
   ToolTraceEvent,
   UserProfile,
 } from "../types";
-import { AGENT_BASE_URL, deleteAgentSession, getStoredToken } from "../lib/api";
+import {
+  AGENT_BASE_URL,
+  deleteAgentSession,
+  deleteConversation,
+  getConversation,
+  getStoredToken,
+  listConversations,
+  saveConversationMessages,
+  type ConversationSummary,
+} from "../lib/api";
 import { streamSse } from "../lib/sse";
 import { RichText } from "./RichText";
+import { LiveOrderCard } from "./LiveOrderCard";
 
 interface ChatPanelProps {
   user: UserProfile;
   agentStatus: "checking" | "ready" | "no_key" | "offline";
+  activeOrder?: OrderView | null;
   onCartUpdated: (cart: CartView | null) => void;
-  onOrderPlaced: (order: OrderView) => void;
+  onOrderPlaced: (order: OrderView, fromChat?: boolean) => void;
+  onOrderUpdated: (order: OrderView) => void;
+  onOpenOrdersTab: () => void;
 }
 
 function makeId(prefix: string): string {
@@ -36,11 +53,17 @@ function makeId(prefix: string): string {
 export function ChatPanel({
   user,
   agentStatus,
+  activeOrder,
   onCartUpdated,
   onOrderPlaced,
+  onOrderUpdated,
+  onOpenOrdersTab,
 }: ChatPanelProps) {
-  const [sessionId, setSessionId] = useState(() => makeId("sess"));
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [sessionId, setSessionId] = useState<string>(() => makeId("sess"));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [input, setInput] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -50,6 +73,33 @@ export function ChatPanel({
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
+  // Load saved conversations from Neon Postgres on mount (and resume latest if any)
+  useEffect(() => {
+    let active = true;
+    setHistoryLoading(true);
+    void listConversations()
+      .then(async (list) => {
+        if (!active) return;
+        setConversations(list);
+        if (list.length > 0 && messages.length === 0) {
+          const latest = await getConversation(list[0].id);
+          if (!active) return;
+          setSessionId(latest.id);
+          setMessages(latest.messages);
+        }
+      })
+      .catch(() => {
+        // Leave empty state on transient error
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user.id]);
+
   const starterPrompts = [
     `Order something spicy under ₹300 that arrives in 30 minutes`,
     `Show top rated ${user.diet} places in ${user.city}`,
@@ -57,12 +107,46 @@ export function ChatPanel({
     `Something nice`,
   ];
 
-  const handleReset = async () => {
-    abortRef.current?.abort();
-    await deleteAgentSession(sessionId);
+  const handleNewChat = () => {
+    if (isStreaming) {
+      abortRef.current?.abort();
+      setIsStreaming(false);
+    }
+    // Current chat is already saved in Postgres after each turn.
     setSessionId(makeId("sess"));
     setMessages([]);
-    setIsStreaming(false);
+    setHistoryOpen(false);
+  };
+
+  const handleSelectConversation = async (conv: ConversationSummary) => {
+    if (isStreaming) {
+      abortRef.current?.abort();
+      setIsStreaming(false);
+    }
+    try {
+      const full = await getConversation(conv.id);
+      setSessionId(full.id);
+      setMessages(full.messages);
+      setHistoryOpen(false);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDeleteConversation = async (
+    e: React.MouseEvent,
+    convId: string
+  ) => {
+    e.stopPropagation();
+    await Promise.allSettled([
+      deleteConversation(convId),
+      deleteAgentSession(convId),
+    ]);
+    setConversations((prev) => prev.filter((c) => c.id !== convId));
+    if (convId === sessionId) {
+      setSessionId(makeId("sess"));
+      setMessages([]);
+    }
   };
 
   const sendMessage = async (textRaw: string) => {
@@ -92,7 +176,11 @@ export function ChatPanel({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    let finalAssistant: ChatMessage = { ...assistantMsg };
+    const activeSessionId = sessionId;
+
     const patchAssistant = (updater: (m: ChatMessage) => ChatMessage) => {
+      finalAssistant = updater(finalAssistant);
       setMessages((prev) =>
         prev.map((m) => (m.id === assistantId ? updater(m) : m))
       );
@@ -139,7 +227,7 @@ export function ChatPanel({
           } else if (event === "cart_updated") {
             onCartUpdated((payload.cart as CartView | null) ?? null);
           } else if (event === "order_placed" && payload.order) {
-            onOrderPlaced(payload.order as OrderView);
+            onOrderPlaced(payload.order as OrderView, true);
           } else if (event === "done") {
             patchAssistant((m) => ({
               ...m,
@@ -175,6 +263,22 @@ export function ChatPanel({
       patchAssistant((m) => ({ ...m, isStreaming: false }));
       setIsStreaming(false);
       abortRef.current = null;
+      // Persist the completed turn atomically in Neon PostgreSQL.
+      if (finalAssistant.content || finalAssistant.error) {
+        void saveConversationMessages(activeSessionId, [
+          userMsg,
+          { ...finalAssistant, isStreaming: false },
+        ])
+          .then((summary) => {
+            setConversations((prev) => [
+              summary,
+              ...prev.filter((c) => c.id !== summary.id),
+            ]);
+          })
+          .catch(() => {
+            // Keep turn visible in UI even if background save fails
+          });
+      }
     }
   };
 
@@ -201,15 +305,109 @@ export function ChatPanel({
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={handleReset}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-2.5 py-1.5 text-xs font-medium text-stone-600 transition hover:bg-stone-50"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          New chat
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setHistoryOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              historyOpen
+                ? "border-orange-300 bg-orange-50 text-orange-700"
+                : "border-stone-200 text-stone-600 hover:bg-stone-50"
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            History
+            {conversations.length > 0 && (
+              <span className="rounded-full bg-stone-200/80 px-1.5 py-0.2 text-[10px] font-bold text-stone-700">
+                {conversations.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={handleNewChat}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-2.5 py-1.5 text-xs font-medium text-stone-600 transition hover:bg-stone-50"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            New chat
+          </button>
+        </div>
       </div>
+
+      {/* Saved conversations drawer */}
+      {historyOpen && (
+        <div className="max-h-64 overflow-y-auto border-b border-stone-200 bg-stone-50/90 px-4 py-3">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+              Saved conversations ({conversations.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(false)}
+              className="rounded p-0.5 text-stone-400 hover:text-stone-700"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {historyLoading ? (
+            <p className="py-3 text-center text-xs text-stone-400">
+              Loading saved chats from database…
+            </p>
+          ) : conversations.length === 0 ? (
+            <p className="py-3 text-center text-xs text-stone-400">
+              No saved chats yet. Your conversations save automatically to Postgres.
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {conversations.map((conv) => {
+                const active = conv.id === sessionId;
+                return (
+                  <button
+                    key={conv.id}
+                    type="button"
+                    onClick={() => void handleSelectConversation(conv)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
+                      active
+                        ? "border-orange-300 bg-white shadow-sm"
+                        : "border-stone-200/80 bg-white/70 hover:bg-white"
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <MessageSquare className="h-3.5 w-3.5 shrink-0 text-orange-500" />
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-stone-800">
+                          {conv.title}
+                        </div>
+                        <div className="text-[10px] text-stone-400">
+                          {conv.message_count} msg(s) ·{" "}
+                          {new Date(conv.updated_at).toLocaleString()}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      onClick={(e) => void handleDeleteConversation(e, conv.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          void handleDeleteConversation(
+                            e as unknown as React.MouseEvent,
+                            conv.id
+                          );
+                        }
+                      }}
+                      className="rounded p-1 text-stone-400 hover:bg-rose-50 hover:text-rose-600"
+                      title="Delete conversation"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Warning banner if agent missing Gemini key */}
       {agentStatus === "no_key" && (
@@ -311,6 +509,17 @@ export function ChatPanel({
         )}
         <div ref={bottomRef} />
       </div>
+
+      {/* Pinned live SSE order tracking pushed directly into the chat thread (G3) */}
+      {activeOrder &&
+        activeOrder.status !== "DELIVERED" &&
+        activeOrder.status !== "CANCELLED" && (
+          <LiveOrderCard
+            order={activeOrder}
+            onOrderUpdated={onOrderUpdated}
+            onOpenOrdersTab={onOpenOrdersTab}
+          />
+        )}
 
       {/* Input box */}
       <form

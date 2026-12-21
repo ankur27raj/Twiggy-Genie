@@ -1,11 +1,13 @@
 import axios, { AxiosError } from "axios";
 import type {
   CartView,
+  ChatMessage,
   Diet,
   Dish,
   OrderPreview,
   OrderView,
   RestaurantSummary,
+  ToolTraceEvent,
   UserProfile,
 } from "../types";
 
@@ -277,4 +279,75 @@ export async function deleteAgentSession(sessionId: string): Promise<void> {
   } catch {
     // Best effort
   }
+}
+
+// Persistent Conversations (Neon PostgreSQL)
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function listConversations(): Promise<ConversationSummary[]> {
+  const { data } = await api.get("/api/conversations");
+  return data.conversations;
+}
+
+export async function getConversation(id: string): Promise<{
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  messages: ChatMessage[];
+}> {
+  const { data } = await api.get(`/api/conversations/${id}`);
+  return {
+    ...data,
+    messages: (data.messages ?? []).map(
+      (m: {
+        id: string;
+        role: "user" | "assistant";
+        content: string;
+        tool_events?: ToolTraceEvent[];
+        latency_ms?: number | null;
+        tool_calls?: number | null;
+        error?: string | null;
+      }) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        events: Array.isArray(m.tool_events) ? m.tool_events : [],
+        latency_ms: m.latency_ms ?? undefined,
+        tool_calls: m.tool_calls ?? undefined,
+        error: m.error ?? undefined,
+        isStreaming: false,
+      })
+    ),
+  };
+}
+
+export async function saveConversationMessages(
+  conversationId: string,
+  messages: ChatMessage[],
+  title?: string
+): Promise<ConversationSummary> {
+  const { data } = await api.post(`/api/conversations/${conversationId}/messages`, {
+    title,
+    messages: messages.map((m) => ({
+      id: m.id,
+      role: m.role,
+      content: m.content,
+      tool_events: m.events ?? [],
+      latency_ms: m.latency_ms ?? null,
+      tool_calls: m.tool_calls ?? null,
+      error: m.error ?? null,
+    })),
+  });
+  return data.conversation;
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  await api.delete(`/api/conversations/${conversationId}`);
 }

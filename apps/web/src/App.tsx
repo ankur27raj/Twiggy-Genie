@@ -122,7 +122,7 @@ export function App() {
   );
 
   const handleOrderPlaced = useCallback(
-    (order: OrderView) => {
+    (order: OrderView, fromChat = false) => {
       setOrders((prev) => [
         order,
         ...prev.filter((o) => o.order_id !== order.order_id),
@@ -130,10 +130,18 @@ export function App() {
       setActiveOrderId(order.order_id);
       setCart(null);
       void refreshCart();
-      setTab("orders");
+      // Keep user in chat when ordered via Genie so they see the live SSE tracker card right in chat (G3).
+      if (!fromChat) {
+        setTab("orders");
+      }
     },
     [refreshCart]
   );
+
+  const liveChatOrder =
+    orders.find((o) => o.order_id === activeOrderId) ??
+    orders.find((o) => o.status !== "DELIVERED" && o.status !== "CANCELLED") ??
+    null;
 
   const handleOrderUpdated = useCallback((updated: OrderView) => {
     setOrders((prev) =>
@@ -230,33 +238,40 @@ export function App() {
         </div>
       </header>
 
-      {/* Main layout */}
+      {/* Main layout — keep ChatPanel mounted across tab switches so live chat & streaming persist */}
       <main className="mx-auto grid max-w-7xl gap-4 px-4 py-4 lg:grid-cols-12">
-        <div
-          className={
-            tab === "orders" ? "lg:col-span-12" : "lg:col-span-8"
-          }
-        >
-          {tab === "chat" && (
-            <ChatPanel
-              user={user}
-              agentStatus={agentStatus}
-              onCartUpdated={handleCartUpdated}
-              onOrderPlaced={handleOrderPlaced}
-            />
-          )}
-          {tab === "browse" && (
+        <div className={tab === "chat" ? "lg:col-span-8" : "hidden"}>
+          <ChatPanel
+            key={user.id}
+            user={user}
+            agentStatus={agentStatus}
+            activeOrder={liveChatOrder}
+            onCartUpdated={handleCartUpdated}
+            onOrderPlaced={handleOrderPlaced}
+            onOrderUpdated={handleOrderUpdated}
+            onOpenOrdersTab={() => {
+              setTab("orders");
+              void refreshOrders();
+            }}
+          />
+        </div>
+
+        {tab === "browse" && (
+          <div className="lg:col-span-8">
             <BrowsePanel user={user} onCartUpdated={handleCartUpdated} />
-          )}
-          {tab === "orders" && (
+          </div>
+        )}
+
+        {tab === "orders" && (
+          <div className="lg:col-span-12">
             <OrdersPanel
               orders={orders}
               activeOrderId={activeOrderId}
               onOrderUpdated={handleOrderUpdated}
               onRefresh={() => void refreshOrders()}
             />
-          )}
-        </div>
+          </div>
+        )}
 
         {tab !== "orders" && (
           <div className="lg:col-span-4">
