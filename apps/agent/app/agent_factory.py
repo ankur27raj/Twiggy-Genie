@@ -14,6 +14,7 @@ def create_request_agent(
     user_profile: dict[str, Any],
     bearer_token: str,
     hooks: RequestTraceHooks,
+    context: dict[str, Any] | None = None,
 ) -> tuple[LlmAgent, McpToolset]:
     """Build a request-scoped Google ADK agent + MCPToolset bound strictly to one user's token."""
     toolset = McpToolset(
@@ -31,7 +32,7 @@ def create_request_agent(
         name="twiggy_genie",
         model=settings.gemini_model,
         description="Twiggy Genie AI food ordering assistant over MCP.",
-        instruction=build_system_instruction(user_profile),
+        instruction=build_system_instruction(user_profile, context=context),
         tools=[toolset],
         before_tool_callback=hooks.before_tool_callback,
         after_tool_callback=hooks.after_tool_callback,

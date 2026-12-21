@@ -351,3 +351,21 @@ export async function saveConversationMessages(
 export async function deleteConversation(conversationId: string): Promise<void> {
   await api.delete(`/api/conversations/${conversationId}`);
 }
+
+// Live time-of-day + weather context (Open-Meteo backed, cached 15 min per city)
+export interface ContextInfo {
+  city: string;
+  local_time: string;
+  time_of_day: string;
+  weather_available: boolean;
+  temperature_c: number | null;
+  weather_condition: string | null;
+  is_rainy: boolean;
+  suggestion_hint: string;
+  starter_prompts: string[];
+}
+
+export async function fetchContext(): Promise<ContextInfo> {
+  const { data } = await api.get("/api/context");
+  return data;
+}

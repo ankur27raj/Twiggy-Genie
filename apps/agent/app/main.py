@@ -39,6 +39,7 @@ app.add_middleware(
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     session_id: str | None = Field(default=None, max_length=128)
+    context: dict[str, Any] | None = Field(default=None)
 
 
 def _extract_bearer(authorization: str | None) -> str:
@@ -157,7 +158,7 @@ async def chat_stream(
             latest_user_message=body.message,
             emit_event=emit,
         )
-        agent, toolset = create_request_agent(user, token, hooks)
+        agent, toolset = create_request_agent(user, token, hooks, context=body.context)
         runner = Runner(
             agent=agent,
             app_name=APP_NAME,

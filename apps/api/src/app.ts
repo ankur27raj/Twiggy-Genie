@@ -11,6 +11,7 @@ import { errorHandler } from "./middleware/errorHandler.js";
 import { createRateLimiter } from "./middleware/rateLimit.js";
 import { authRouter } from "./routes/auth.js";
 import { cartRouter } from "./routes/cart.js";
+import { contextRouter } from "./routes/context.js";
 import { conversationsRouter } from "./routes/conversations.js";
 import { evalRouter } from "./routes/eval.js";
 import { healthRouter } from "./routes/health.js";
@@ -92,6 +93,7 @@ export function createApp() {
   app.use("/api/me", meRouter);
   app.use("/api/restaurants", restaurantsRouter);
   app.use("/api/cart", cartRouter);
+  app.use("/api/context", contextRouter);
   app.use("/api/conversations", conversationsRouter);
   app.use("/api/orders", ordersRouter);
 

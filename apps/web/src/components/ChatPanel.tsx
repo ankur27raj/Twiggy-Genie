@@ -4,13 +4,19 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  CloudRain,
   History,
   MessageSquare,
+  Mic,
+  MicOff,
   RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
+  Sun,
   Trash2,
+  Volume2,
+  VolumeX,
   Wrench,
   X,
   XCircle,
@@ -26,13 +32,16 @@ import {
   AGENT_BASE_URL,
   deleteAgentSession,
   deleteConversation,
+  fetchContext,
   getConversation,
   getStoredToken,
   listConversations,
   saveConversationMessages,
+  type ContextInfo,
   type ConversationSummary,
 } from "../lib/api";
 import { streamSse } from "../lib/sse";
+import { useVoiceInput, useVoiceOutput } from "../hooks/useVoice";
 import { RichText } from "./RichText";
 import { LiveOrderCard } from "./LiveOrderCard";
 
@@ -64,14 +73,35 @@ export function ChatPanel({
   const [sessionId, setSessionId] = useState<string>(() => makeId("sess"));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [contextInfo, setContextInfo] = useState<ContextInfo | null>(null);
   const [input, setInput] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
+  const voiceOut = useVoiceOutput();
+  const voiceIn = useVoiceInput((transcript) => {
+    setInput(transcript);
+  });
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  // Fetch live time-of-day + weather context for user's city
+  useEffect(() => {
+    let active = true;
+    void fetchContext()
+      .then((ctx) => {
+        if (active) setContextInfo(ctx);
+      })
+      .catch(() => {
+        // Non-critical enhancement
+      });
+    return () => {
+      active = false;
+    };
+  }, [user.city, user.diet, user.default_budget]);
 
   // Load saved conversations from Neon Postgres on mount (and resume latest if any)
   useEffect(() => {
@@ -100,18 +130,22 @@ export function ChatPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user.id]);
 
-  const starterPrompts = [
-    `Order something spicy under ₹300 that arrives in 30 minutes`,
-    `Show top rated ${user.diet} places in ${user.city}`,
-    `Show my cart`,
-    `Something nice`,
-  ];
+  const starterPrompts = contextInfo?.starter_prompts?.length
+    ? contextInfo.starter_prompts
+    : [
+        `Order something spicy under ₹300 in 30 min`,
+        `Kuch spicy ₹300 ke andar dikhao`,
+        `Show my past orders`,
+        `Something nice`,
+      ];
 
   const handleNewChat = () => {
     if (isStreaming) {
       abortRef.current?.abort();
       setIsStreaming(false);
     }
+    voiceOut.stop();
+    voiceIn.stop();
     // Current chat is already saved in Postgres after each turn.
     setSessionId(makeId("sess"));
     setMessages([]);
@@ -190,7 +224,19 @@ export function ChatPanel({
       await streamSse(`${AGENT_BASE_URL}/chat/stream`, {
         method: "POST",
         token,
-        body: { message: text, session_id: sessionId },
+        body: {
+          message: text,
+          session_id: sessionId,
+          context: contextInfo
+            ? {
+                time_of_day: contextInfo.time_of_day,
+                local_time: contextInfo.local_time,
+                temperature_c: contextInfo.temperature_c,
+                weather_condition: contextInfo.weather_condition,
+                suggestion_hint: contextInfo.suggestion_hint,
+              }
+            : undefined,
+        },
         signal: controller.signal,
         onEvent: ({ event, data }) => {
           const payload = (data ?? {}) as Record<string, unknown>;
@@ -229,9 +275,10 @@ export function ChatPanel({
           } else if (event === "order_placed" && payload.order) {
             onOrderPlaced(payload.order as OrderView, true);
           } else if (event === "done") {
+            const finalReply = String(payload.reply ?? "");
             patchAssistant((m) => ({
               ...m,
-              content: m.content || String(payload.reply ?? ""),
+              content: m.content || finalReply,
               latency_ms:
                 typeof payload.latency_ms === "number"
                   ? payload.latency_ms
@@ -242,6 +289,9 @@ export function ChatPanel({
                   : undefined,
               isStreaming: false,
             }));
+            if (finalReply) {
+              voiceOut.speak(finalReply);
+            }
           } else if (event === "error") {
             patchAssistant((m) => ({
               ...m,
@@ -306,6 +356,31 @@ export function ChatPanel({
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {voiceOut.supported && (
+            <button
+              type="button"
+              onClick={voiceOut.toggle}
+              title={
+                voiceOut.enabled
+                  ? "Voice replies ON (click to mute)"
+                  : "Enable voice replies (reads Genie aloud)"
+              }
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+                voiceOut.enabled
+                  ? "border-orange-300 bg-orange-50 text-orange-700"
+                  : "border-stone-200 text-stone-500 hover:bg-stone-50"
+              }`}
+            >
+              {voiceOut.enabled ? (
+                <Volume2 className="h-3.5 w-3.5" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {voiceOut.enabled ? "Voice On" : "Voice"}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setHistoryOpen((v) => !v)}
@@ -406,6 +481,40 @@ export function ChatPanel({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Live time-of-day + weather suggestion bar */}
+      {contextInfo && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 bg-gradient-to-r from-orange-50/60 to-amber-50/40 px-4 py-1.5 text-[11px] text-stone-600">
+          <span className="inline-flex items-center gap-1.5 font-medium text-stone-700">
+            {contextInfo.is_rainy ? (
+              <CloudRain className="h-3.5 w-3.5 text-sky-600" />
+            ) : (
+              <Sun className="h-3.5 w-3.5 text-amber-500" />
+            )}
+            <span>
+              {contextInfo.time_of_day} · {contextInfo.local_time}
+              {contextInfo.weather_available &&
+                contextInfo.temperature_c !== null && (
+                  <>
+                    {" "}
+                    · {contextInfo.temperature_c}°C {contextInfo.weather_condition}
+                  </>
+                )}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (contextInfo.starter_prompts[0]) {
+                void sendMessage(contextInfo.starter_prompts[0]);
+              }
+            }}
+            className="text-[11px] font-semibold text-orange-700 hover:underline"
+          >
+            Suggest for now →
+          </button>
         </div>
       )}
 
@@ -524,22 +633,58 @@ export function ChatPanel({
       {/* Input box */}
       <form
         onSubmit={handleSubmit}
-        className="flex items-center gap-2 border-t border-stone-100 p-3"
+        className="flex flex-col gap-1 border-t border-stone-100 p-3"
       >
-        <input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          disabled={isStreaming}
-          placeholder='Try: "make it two", "swap paneer for something milder", or "yes place the order"'
-          className="flex-1 rounded-xl border border-stone-200 bg-stone-50 px-4 py-2.5 text-sm outline-none transition focus:border-orange-400 focus:bg-white focus:ring-2 focus:ring-orange-100 disabled:opacity-60"
-        />
-        <button
-          type="submit"
-          disabled={isStreaming || !input.trim()}
-          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-500 text-white shadow-sm transition hover:bg-orange-600 disabled:opacity-40"
-        >
-          <Send className="h-4 w-4" />
-        </button>
+        {(voiceIn.listening || voiceIn.error) && (
+          <div
+            className={`px-1 text-[11px] font-medium ${
+              voiceIn.error ? "text-rose-600" : "text-orange-600"
+            }`}
+          >
+            {voiceIn.error
+              ? voiceIn.error
+              : "Listening (en-IN / Hinglish)… tap mic again to stop."}
+          </div>
+        )}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={voiceIn.toggle}
+            disabled={isStreaming}
+            title={
+              voiceIn.supported
+                ? voiceIn.listening
+                  ? "Stop voice input"
+                  : "Speak your order (English / Hinglish)"
+                : "Voice input not supported in this browser"
+            }
+            className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-40 ${
+              voiceIn.listening
+                ? "animate-pulse border-rose-400 bg-rose-500 text-white shadow-sm"
+                : "border-stone-200 bg-stone-50 text-stone-600 hover:border-orange-300 hover:text-orange-600"
+            }`}
+          >
+            {voiceIn.listening ? (
+              <MicOff className="h-4 w-4" />
+            ) : (
+              <Mic className="h-4 w-4" />
+            )}
+          </button>
+          <input
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            disabled={isStreaming}
+            placeholder='Try English, Hinglish ("kuch spicy 300 ke andar"), or tap the mic'
+            className="flex-1 rounded-xl border border-stone-200 bg-stone-50 px-4 py-2.5 text-sm outline-none transition focus:border-orange-400 focus:bg-white focus:ring-2 focus:ring-orange-100 disabled:opacity-60"
+          />
+          <button
+            type="submit"
+            disabled={isStreaming || !input.trim()}
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-500 text-white shadow-sm transition hover:bg-orange-600 disabled:opacity-40"
+          >
+            <Send className="h-4 w-4" />
+          </button>
+        </div>
       </form>
     </div>
   );
