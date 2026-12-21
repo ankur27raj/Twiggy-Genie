@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+import uuid
+from typing import Any, AsyncGenerator
+
+import httpx
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from google.adk.runners import Runner
+from google.genai import types
+from pydantic import BaseModel, Field
+
+from .agent_factory import create_request_agent
+from .callbacks import RequestTraceHooks
+from .config import settings
+from .session_store import APP_NAME, store
+
+app = FastAPI(
+    title="Twiggy Genie Agent Service",
+    version="0.1.0",
+    description="Google ADK + Gemini agent connected to Twiggy MCP server over Streamable HTTP",
+)
+
+allow_all = "*" in settings.cors_origins
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"] if allow_all else list(settings.cors_origins),
+    allow_credentials=not allow_all,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    session_id: str | None = Field(default=None, max_length=128)
+
+
+def _extract_bearer(authorization: str | None) -> str:
+    if not authorization:
+        raise HTTPException(status_code=401, detail="Missing Authorization: Bearer <token> header.")
+    parts = authorization.split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+        raise HTTPException(status_code=401, detail="Invalid Authorization header format.")
+    return parts[1].strip()
+
+
+async def _fetch_user_profile(token: str) -> dict[str, Any]:
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(
+                settings.api_me_url,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not reach Twiggy API at {settings.twiggy_api_url}: {exc}",
+        ) from exc
+
+    if resp.status_code == 401:
+        raise HTTPException(status_code=401, detail="Invalid or expired bearer token.")
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail=resp.text)
+    data = resp.json()
+    return data.get("user", data)
+
+
+def _sse(event: str, payload: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@app.get("/health")
+async def health() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "service": "twiggy-genie-agent",
+        "model": settings.gemini_model,
+        "mcp_url": settings.mcp_url,
+        "api_key_configured": bool(
+            os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
+        ),
+    }
+
+
+@app.get("/sessions/{session_id}")
+async def get_session(
+    session_id: str,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    token = _extract_bearer(authorization)
+    user = await _fetch_user_profile(token)
+    try:
+        messages = store.get_transcript(session_id, user["id"])
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    return {"session_id": session_id, "messages": messages}
+
+
+@app.delete("/sessions/{session_id}")
+async def delete_session(
+    session_id: str,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    token = _extract_bearer(authorization)
+    user = await _fetch_user_profile(token)
+    try:
+        await store.delete_session(session_id, user["id"])
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    return {"ok": True, "session_id": session_id}
+
+
+@app.post("/chat/stream")
+async def chat_stream(
+    body: ChatRequest,
+    authorization: str | None = Header(default=None),
+) -> StreamingResponse:
+    token = _extract_bearer(authorization)
+    if not (os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")):
+        raise HTTPException(
+            status_code=503,
+            detail="GEMINI_API_KEY is not configured on the agent service.",
+        )
+
+    user = await _fetch_user_profile(token)
+    user_id = str(user["id"])
+    session_id = body.session_id or f"sess_{uuid.uuid4().hex[:12]}"
+
+    try:
+        await store.ensure_session(session_id, user_id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        t0 = time.monotonic()
+        queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+        collected_tool_events: list[dict[str, Any]] = []
+        reply_parts: list[str] = []
+        prompt_tokens = 0
+        completion_tokens = 0
+
+        def emit(event_name: str, payload: dict[str, Any]) -> None:
+            if event_name in ("tool_call", "tool_result", "guardrail"):
+                collected_tool_events.append({"event": event_name, **payload})
+            queue.put_nowait((event_name, payload))
+
+        yield _sse("meta", {"session_id": session_id, "model": settings.gemini_model})
+        store.append_message(session_id, user_id, "user", body.message)
+
+        hooks = RequestTraceHooks(
+            latest_user_message=body.message,
+            emit_event=emit,
+        )
+        agent, toolset = create_request_agent(user, token, hooks)
+        runner = Runner(
+            agent=agent,
+            app_name=APP_NAME,
+            session_service=store.session_service,
+        )
+
+        new_message = types.Content(
+            role="user",
+            parts=[types.Part.from_text(text=body.message)],
+        )
+
+        try:
+            async for event in runner.run_async(
+                user_id=user_id,
+                session_id=session_id,
+                new_message=new_message,
+            ):
+                # Flush any callback events emitted before this ADK event.
+                while not queue.empty():
+                    ev_name, ev_data = queue.get_nowait()
+                    yield _sse(ev_name, ev_data)
+
+                usage = getattr(event, "usage_metadata", None)
+                if usage is not None:
+                    p_tok = getattr(usage, "prompt_token_count", 0) or 0
+                    c_tok = getattr(usage, "candidates_token_count", 0) or 0
+                    prompt_tokens = max(prompt_tokens, p_tok)
+                    completion_tokens += c_tok
+
+                if event.content and event.content.parts:
+                    for part in event.content.parts:
+                        text = getattr(part, "text", None)
+                        if text and event.author == agent.name:
+                            reply_parts.append(text)
+                            yield _sse("token", {"text": text})
+
+            # Drain any remaining callback events.
+            while not queue.empty():
+                ev_name, ev_data = queue.get_nowait()
+                yield _sse(ev_name, ev_data)
+
+            full_reply = "".join(reply_parts).strip()
+            store.append_message(
+                session_id,
+                user_id,
+                "assistant",
+                full_reply,
+                tool_events=collected_tool_events,
+            )
+
+            latency_ms = round((time.monotonic() - t0) * 1000, 1)
+            yield _sse(
+                "done",
+                {
+                    "session_id": session_id,
+                    "reply": full_reply,
+                    "tool_calls": hooks.tool_call_count,
+                    "guardrail_blocks": hooks.guardrail_blocks,
+                    "sanitized_injections": hooks.sanitized_injections,
+                    "latency_ms": latency_ms,
+                    "usage": {
+                        "prompt_tokens": prompt_tokens,
+                        "completion_tokens": completion_tokens,
+                        "total_tokens": prompt_tokens + completion_tokens,
+                    },
+                },
+            )
+        except Exception as exc:
+            while not queue.empty():
+                ev_name, ev_data = queue.get_nowait()
+                yield _sse(ev_name, ev_data)
+            yield _sse("error", {"message": str(exc)})
+        finally:
+            try:
+                await toolset.close()
+            except Exception:
+                pass
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
