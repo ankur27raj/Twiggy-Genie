@@ -1,13 +1,17 @@
 import cors from "cors";
 import express from "express";
 import { config } from "./config.js";
+import { hashToken } from "./lib/crypto.js";
 import {
   mcpPostHandlers,
   mcpUnsupportedHandlers,
 } from "./mcp/route.js";
+import { extractBearerToken } from "./middleware/auth.js";
 import { errorHandler } from "./middleware/errorHandler.js";
+import { createRateLimiter } from "./middleware/rateLimit.js";
 import { authRouter } from "./routes/auth.js";
 import { cartRouter } from "./routes/cart.js";
+import { conversationsRouter } from "./routes/conversations.js";
 import { evalRouter } from "./routes/eval.js";
 import { healthRouter } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
@@ -16,6 +20,28 @@ import { restaurantsRouter } from "./routes/restaurants.js";
 
 export function createApp() {
   const app = express();
+  // Trust Render's reverse proxy so req.ip reflects the real client IP for rate limiting.
+  app.set("trust proxy", 1);
+
+  const evalTokenLimiter = createRateLimiter({
+    name: "eval-token",
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+  });
+  const authLimiter = createRateLimiter({
+    name: "auth",
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+  });
+  const mcpLimiter = createRateLimiter({
+    name: "mcp",
+    windowMs: 60 * 1000,
+    max: 120,
+    keyFn: (req) => {
+      const token = extractBearerToken(req);
+      return token ? `tok_${hashToken(token).slice(0, 16)}` : `ip_${req.ip || "unknown"}`;
+    },
+  });
 
   const allowAll = config.corsOrigins.includes("*");
   app.use(
@@ -58,15 +84,19 @@ export function createApp() {
   });
 
   app.use("/", healthRouter);
+  app.post("/api/eval/token", evalTokenLimiter);
   app.use("/api/eval", evalRouter);
+  app.post("/api/auth/signup", authLimiter);
+  app.post("/api/auth/login", authLimiter);
   app.use("/api/auth", authRouter);
   app.use("/api/me", meRouter);
   app.use("/api/restaurants", restaurantsRouter);
   app.use("/api/cart", cartRouter);
+  app.use("/api/conversations", conversationsRouter);
   app.use("/api/orders", ordersRouter);
 
   // Remote MCP endpoint (Streamable HTTP)
-  app.post("/mcp", ...mcpPostHandlers);
+  app.post("/mcp", mcpLimiter, ...mcpPostHandlers);
   app.get("/mcp", ...mcpUnsupportedHandlers);
   app.delete("/mcp", ...mcpUnsupportedHandlers);
 

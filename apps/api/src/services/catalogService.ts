@@ -11,6 +11,7 @@ import {
   normalizeDiet,
   resolveCityLocation,
 } from "../domain/normalize.js";
+import { calculateOrderPricing } from "../domain/pricing.js";
 import { AppError } from "../lib/errors.js";
 import type { UserProfile } from "./authService.js";
 
@@ -76,6 +77,7 @@ export interface SearchRestaurantResult {
     id: string;
     name: string;
     price: number;
+    estimated_total_single: number;
     veg_type: VegType;
     jain_friendly: boolean;
     spice_level: number;
@@ -283,6 +285,9 @@ export async function searchRestaurants(
         id: dish.id,
         name: dish.name,
         price: dish.price,
+        estimated_total_single: calculateOrderPricing([
+          { unit_price: dish.price, quantity: 1 },
+        ]).total,
         veg_type: dish.veg_type,
         jain_friendly: dish.jain_friendly,
         spice_level: dish.spice_level,
@@ -392,6 +397,9 @@ export async function getMenu(
         spice_level: d.spice_level,
         allergens: d.allergens,
         price: d.price,
+        estimated_total_single: calculateOrderPricing([
+          { unit_price: d.price, quantity: 1 },
+        ]).total,
         prep_minutes: d.prep_minutes,
         eta_minutes: estimateDeliveryMinutes(d.prep_minutes, distanceKm),
         rating: d.rating,

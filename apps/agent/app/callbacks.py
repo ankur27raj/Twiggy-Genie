@@ -56,6 +56,8 @@ def _summarize_result(tool_name: str, parsed: dict[str, Any], is_error: bool) ->
     if tool_name in ("track_order", "cancel_order"):
         order = parsed.get("order", {})
         return f"Order {order.get('order_id', '')}: {order.get('status', '')}"
+    if tool_name == "list_orders":
+        return f"Found {parsed.get('count', len(parsed.get('orders', [])))} past/active order(s)"
     return "Done"
 
 
