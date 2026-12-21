@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+
+# Logs & caches
+*.log
+npm-debug.log*
+.cache/
+.vite/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Raw dataset archive (extracted files in data/twiggy_genie_v1/ are kept)
+data/*.zip
+
+# Eval artifacts (keep committed summary reports explicitly if desired)
+evals/tmp/
