@@ -6,6 +6,7 @@ import {
   Search,
   ShieldAlert,
   Star,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -17,6 +18,7 @@ import {
 } from "../types";
 import {
   addCartItem,
+  createGroupOrder,
   extractApiError,
   getRestaurantMenu,
   searchRestaurants,
@@ -26,9 +28,14 @@ import { DietDot } from "./CartPanel";
 interface BrowsePanelProps {
   user: UserProfile;
   onCartUpdated: (cart: CartView) => void;
+  onOpenGroupOrder: (groupId: string) => void;
 }
 
-export function BrowsePanel({ user, onCartUpdated }: BrowsePanelProps) {
+export function BrowsePanel({
+  user,
+  onCartUpdated,
+  onOpenGroupOrder,
+}: BrowsePanelProps) {
   const [query, setQuery] = useState("");
   const [cuisine, setCuisine] = useState("");
   const [includeClosed, setIncludeClosed] = useState(false);
@@ -72,6 +79,21 @@ export function BrowsePanel({ user, onCartUpdated }: BrowsePanelProps) {
       setDishes(data.dishes);
     } finally {
       setMenuLoading(false);
+    }
+  };
+
+  const [creatingGroup, setCreatingGroup] = useState(false);
+
+  const handleStartGroup = async (rest: RestaurantSummary) => {
+    setCreatingGroup(true);
+    setFeedback(null);
+    try {
+      const { group } = await createGroupOrder(rest.id);
+      onOpenGroupOrder(group.id);
+    } catch (err) {
+      setFeedback({ kind: "err", text: extractApiError(err).message });
+    } finally {
+      setCreatingGroup(false);
     }
   };
 
@@ -231,12 +253,25 @@ export function BrowsePanel({ user, onCartUpdated }: BrowsePanelProps) {
                   </p>
                 )}
               </div>
-              <button
-                onClick={() => setSelected(null)}
-                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-100 hover:text-stone-700"
-              >
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                {selected.is_open && (
+                  <button
+                    type="button"
+                    disabled={creatingGroup}
+                    onClick={() => void handleStartGroup(selected)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-3 py-1.5 text-xs font-bold text-orange-700 hover:bg-orange-100 disabled:opacity-50"
+                  >
+                    <Users className="h-3.5 w-3.5" />
+                    {creatingGroup ? "Creating…" : "Group Order"}
+                  </button>
+                )}
+                <button
+                  onClick={() => setSelected(null)}
+                  className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-100 hover:text-stone-700"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
 
             {feedback && (

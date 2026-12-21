@@ -12,7 +12,8 @@ export async function streamSse(
   url: string,
   options: {
     method?: "GET" | "POST";
-    token: string;
+    token?: string | null;
+    headers?: Record<string, string>;
     body?: Record<string, unknown>;
     signal?: AbortSignal;
     onEvent: (ev: SseEvent) => void;
@@ -21,7 +22,8 @@ export async function streamSse(
   const response = await fetch(url, {
     method: options.method ?? "GET",
     headers: {
-      Authorization: `Bearer ${options.token}`,
+      ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+      ...(options.headers ?? {}),
       Accept: "text/event-stream",
       ...(options.body ? { "Content-Type": "application/json" } : {}),
     },

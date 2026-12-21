@@ -25,13 +25,22 @@ import { AuthView } from "./components/AuthView";
 import { BrowsePanel } from "./components/BrowsePanel";
 import { CartPanel } from "./components/CartPanel";
 import { ChatPanel } from "./components/ChatPanel";
+import { GroupOrderPage } from "./components/GroupOrderPage";
 import { OrdersPanel } from "./components/OrdersPanel";
 import { ProfileModal } from "./components/ProfileModal";
+
+function getGroupIdFromPath(pathname: string): string | null {
+  const match = pathname.match(/^\/group\/([a-zA-Z0-9_-]+)\/?$/);
+  return match?.[1] ?? null;
+}
 
 type Tab = "chat" | "browse" | "orders";
 
 export function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [groupId, setGroupId] = useState<string | null>(() =>
+    getGroupIdFromPath(window.location.pathname)
+  );
   const [booting, setBooting] = useState(true);
   const [tab, setTab] = useState<Tab>("chat");
   const [cart, setCart] = useState<CartView | null>(null);
@@ -149,6 +158,27 @@ export function App() {
     );
   }, []);
 
+  useEffect(() => {
+    const onPop = () => setGroupId(getGroupIdFromPath(window.location.pathname));
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  const navigateToGroup = useCallback((id: string) => {
+    window.history.pushState({}, "", `/group/${id}`);
+    setGroupId(id);
+  }, []);
+
+  const navigateHome = useCallback(() => {
+    window.history.pushState({}, "", "/");
+    setGroupId(null);
+    void refreshOrders();
+  }, [refreshOrders]);
+
+  if (groupId) {
+    return <GroupOrderPage groupId={groupId} onBackHome={navigateHome} />;
+  }
+
   if (booting) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#FFFBF7] text-stone-500">
@@ -258,7 +288,11 @@ export function App() {
 
         {tab === "browse" && (
           <div className="lg:col-span-8">
-            <BrowsePanel user={user} onCartUpdated={handleCartUpdated} />
+            <BrowsePanel
+              user={user}
+              onCartUpdated={handleCartUpdated}
+              onOpenGroupOrder={navigateToGroup}
+            />
           </div>
         )}
 

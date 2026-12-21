@@ -369,3 +369,199 @@ export async function fetchContext(): Promise<ContextInfo> {
   const { data } = await api.get("/api/context");
   return data;
 }
+
+// Group Orders (shared link bonus feature)
+export interface GroupParticipantView {
+  participant_id: string;
+  display_name: string;
+  diet: Diet;
+  allergens: string[];
+  is_host: boolean;
+  subtotal: number;
+  estimated_total_share: number;
+  item_count: number;
+}
+
+export interface GroupItemView {
+  item_id: string;
+  participant_id: string;
+  participant_name: string;
+  participant_is_host: boolean;
+  dish_id: string;
+  dish_name: string;
+  veg_type: "veg" | "egg" | "nonveg";
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  unit_price: number;
+  quantity: number;
+  line_total: number;
+  host_safety_warning: string | null;
+}
+
+export interface GroupOrderView {
+  id: string;
+  title: string;
+  status: "OPEN" | "LOCKED" | "ORDERED" | "CANCELLED";
+  order_id: string | null;
+  host_name: string;
+  delivery_address: string | null;
+  expires_at: string;
+  restaurant: {
+    id: string;
+    name: string;
+    city: string;
+    cuisine: string;
+    description: string;
+    rating: number;
+    is_open: boolean;
+    eta_minutes: number;
+  };
+  participants: GroupParticipantView[];
+  items: GroupItemView[];
+  item_count: number;
+  subtotal: number;
+  delivery_fee: number;
+  taxes: number;
+  total: number;
+  exceeds_high_value_threshold: boolean;
+  me: {
+    participant_id: string;
+    display_name: string;
+    diet: Diet;
+    allergens: string[];
+    is_host: boolean;
+  } | null;
+}
+
+export interface GroupMenuDish {
+  id: string;
+  restaurant_id: string;
+  name: string;
+  veg_type: "veg" | "egg" | "nonveg";
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  price: number;
+  prep_minutes: number;
+  rating: number;
+  safe_for_me: boolean;
+  safety_reasons: string[];
+}
+
+export interface GroupCheckoutPreview {
+  confirmation_id: string;
+  expires_at: string;
+  delivery_address: string;
+  subtotal: number;
+  delivery_fee: number;
+  taxes: number;
+  total: number;
+  requires_high_value_confirm: boolean;
+  high_value_threshold_inr: number;
+  group_warnings: string[];
+}
+
+export function getStoredGroupToken(groupId: string): string | null {
+  return sessionStorage.getItem(`twiggy_grp_tok_${groupId}`);
+}
+
+export function setStoredGroupToken(groupId: string, token: string | null): void {
+  if (token) {
+    sessionStorage.setItem(`twiggy_grp_tok_${groupId}`, token);
+  } else {
+    sessionStorage.removeItem(`twiggy_grp_tok_${groupId}`);
+  }
+}
+
+export async function createGroupOrder(
+  restaurant_id: string,
+  title?: string
+): Promise<{ group: GroupOrderView; share_path: string }> {
+  const { data } = await api.post("/api/groups", { restaurant_id, title });
+  return data;
+}
+
+export async function fetchGroupOrder(
+  groupId: string,
+  guestToken?: string | null
+): Promise<GroupOrderView> {
+  const { data } = await api.get(`/api/groups/${groupId}`, {
+    headers: guestToken ? { "X-Group-Token": guestToken } : undefined,
+  });
+  return data.group;
+}
+
+export async function fetchGroupMenu(
+  groupId: string,
+  guestToken?: string | null
+): Promise<{
+  restaurant_id: string;
+  restaurant_is_open: boolean;
+  dishes: GroupMenuDish[];
+}> {
+  const { data } = await api.get(`/api/groups/${groupId}/menu`, {
+    headers: guestToken ? { "X-Group-Token": guestToken } : undefined,
+  });
+  return data;
+}
+
+export async function joinGroupOrder(
+  groupId: string,
+  payload: { display_name: string; diet: Diet; allergens: string[] }
+): Promise<{ guest_token: string; group: GroupOrderView }> {
+  const { data } = await api.post(`/api/groups/${groupId}/join`, payload);
+  return data;
+}
+
+export async function addGroupItem(
+  groupId: string,
+  dish_id: string,
+  quantity: number,
+  guestToken?: string | null
+): Promise<GroupOrderView> {
+  const { data } = await api.post(
+    `/api/groups/${groupId}/items`,
+    { dish_id, quantity },
+    { headers: guestToken ? { "X-Group-Token": guestToken } : undefined }
+  );
+  return data.group;
+}
+
+export async function removeGroupItem(
+  groupId: string,
+  itemId: string,
+  guestToken?: string | null
+): Promise<GroupOrderView> {
+  const { data } = await api.delete(`/api/groups/${groupId}/items/${itemId}`, {
+    headers: guestToken ? { "X-Group-Token": guestToken } : undefined,
+  });
+  return data.group;
+}
+
+export async function setGroupLock(
+  groupId: string,
+  locked: boolean
+): Promise<GroupOrderView> {
+  const { data } = await api.post(`/api/groups/${groupId}/lock`, { locked });
+  return data.group;
+}
+
+export async function previewGroupCheckout(
+  groupId: string
+): Promise<GroupCheckoutPreview> {
+  const { data } = await api.post(`/api/groups/${groupId}/checkout`);
+  return data;
+}
+
+export async function placeGroupOrder(
+  groupId: string,
+  confirmation_id: string,
+  confirm_high_value = false
+): Promise<{ order_id: string; total: number; status: string }> {
+  const { data } = await api.post(`/api/groups/${groupId}/place`, {
+    confirmation_id,
+    confirm_high_value,
+  });
+  return data.order;
+}

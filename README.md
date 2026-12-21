@@ -171,6 +171,7 @@ apps/agent/.venv/bin/python evals/run_evals.py --limit 40 --adversarial --delay-
 1. **Hinglish ordering:** Fluent Roman-script Hinglish understanding & replies (*"kuch spicy veg 300 ke andar bhej do, peanut mat dalna"*, *"do kar do"*, *"haan kar do"*) with identical diet, allergen, budget, and confirmation guardrails.
 2. **Live time-of-day & weather suggestions:** `GET /api/context` fetches real-time weather via keyless **Open-Meteo** (cached 15 min per city) + IST time slot (`Late Night · 24°C Overcast`), surfacing a subtle suggestion banner, dynamic starter chips, and grounding Genie's context.
 3. **Voice ordering (speech in + speech out):** Browser Web Speech API (`en-IN`) mic button with live transcript streaming + toggleable **Voice** reply mode (`speechSynthesis`, markdown & IDs stripped for natural speech) inside [ChatPanel.tsx](apps/web/src/components/ChatPanel.tsx).
+4. **Group orders via shared link (`/group/grp_...`):** Host creates a shareable group order from any open restaurant in **Browse**. Friends join without signing up, set their own diet/allergens (enforced per participant in code!), watch the live **SSE** split bill update in real time, and Host locks & places one combined order via the same confirmation ID + `> ₹2,000` gate (with Host-safety warnings for friends' items).
 
 ---
 

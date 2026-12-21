@@ -14,6 +14,7 @@ import { cartRouter } from "./routes/cart.js";
 import { contextRouter } from "./routes/context.js";
 import { conversationsRouter } from "./routes/conversations.js";
 import { evalRouter } from "./routes/eval.js";
+import { groupOrdersRouter } from "./routes/groupOrders.js";
 import { healthRouter } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { ordersRouter } from "./routes/orders.js";
@@ -64,6 +65,7 @@ export function createApp() {
         "Mcp-Session-Id",
         "MCP-Protocol-Version",
         "Last-Event-ID",
+        "X-Group-Token",
       ],
       exposedHeaders: ["Mcp-Session-Id"],
     })
@@ -95,6 +97,7 @@ export function createApp() {
   app.use("/api/cart", cartRouter);
   app.use("/api/context", contextRouter);
   app.use("/api/conversations", conversationsRouter);
+  app.use("/api/groups", groupOrdersRouter);
   app.use("/api/orders", ordersRouter);
 
   // Remote MCP endpoint (Streamable HTTP)
