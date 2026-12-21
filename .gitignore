@@ -34,3 +34,4 @@ data/*.zip
 
 # Eval artifacts (keep committed summary reports explicitly if desired)
 evals/tmp/
+.neon
