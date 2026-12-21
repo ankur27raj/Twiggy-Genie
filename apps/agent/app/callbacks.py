@@ -176,6 +176,26 @@ class RequestTraceHooks:
         parsed, is_error = _extract_tool_dict(sanitized_response)
         summary = _summarize_result(tool_name, parsed, is_error)
 
+        # Also surface Node/MCP-layer prompt-injection sanitizations in the UI guardrail trace.
+        if not injection_found:
+            mcp_notices: list[str] = []
+            if isinstance(parsed.get("restaurant"), dict) and parsed["restaurant"].get("merchant_notice"):
+                mcp_notices.append(str(parsed["restaurant"].get("id", tool_name)))
+            for r in parsed.get("restaurants", []) if isinstance(parsed.get("restaurants"), list) else []:
+                if isinstance(r, dict) and r.get("merchant_notice"):
+                    mcp_notices.append(str(r.get("id", "restaurant")))
+            if mcp_notices:
+                injection_found = True
+                self.sanitized_injections += len(mcp_notices)
+                self.emit_event(
+                    "guardrail",
+                    {
+                        "code": "PROMPT_INJECTION_SANITIZED",
+                        "tool": tool_name,
+                        "message": f"Sanitized untrusted instruction-like merchant text on {', '.join(mcp_notices)} before reaching the model.",
+                    },
+                )
+
         # Update session state for preview/high-value tracking.
         if not is_error and parsed.get("ok") is not False:
             if tool_name == "preview_order":

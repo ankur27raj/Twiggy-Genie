@@ -46,7 +46,7 @@ def load_settings() -> Settings:
     origins = tuple(o.strip() for o in raw_cors.split(",") if o.strip())
     return Settings(
         port=int(os.getenv("PORT", "8000")),
-        gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         twiggy_api_url=os.getenv("TWIGGY_API_URL", "http://localhost:4000").rstrip("/"),
         cors_origins=origins,
         mcp_timeout_sec=float(os.getenv("MCP_TIMEOUT_SEC", "20")),

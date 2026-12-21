@@ -5,13 +5,20 @@ import React from "react";
  * supports bold (**text**), inline code (`code`), bullet lists, and paragraphs.
  */
 function renderInline(text: string): React.ReactNode[] {
-  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const tokens = text.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g);
   return tokens.map((tok, i) => {
     if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
       return (
         <strong key={i} className="font-semibold text-stone-900">
           {tok.slice(2, -2)}
         </strong>
+      );
+    }
+    if (tok.startsWith("*") && tok.endsWith("*") && tok.length > 2) {
+      return (
+        <em key={i} className="italic text-stone-900">
+          {tok.slice(1, -1)}
+        </em>
       );
     }
     if (tok.startsWith("`") && tok.endsWith("`") && tok.length > 2) {
