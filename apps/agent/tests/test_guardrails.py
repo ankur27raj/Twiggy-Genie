@@ -8,6 +8,7 @@ from app.guardrails import (
     is_explicit_order_confirmation,
     sanitize_payload,
 )
+from app.main import _friendly_agent_error
 
 
 def test_confirmation_detection():
@@ -139,3 +140,20 @@ def test_after_tool_callback_sanitizes_and_emits_cart_update():
     assert hooks.sanitized_injections == 1
     assert any(name == "guardrail" for name, _ in events)
     assert any(name == "tool_result" for name, _ in events)
+
+
+def test_friendly_agent_error_hides_raw_provider_payloads():
+    code_429, msg_429 = _friendly_agent_error(
+        RuntimeError("429 RESOURCE_EXHAUSTED {'error': {'code': 429}} Please retry in 15.15s")
+    )
+    assert code_429 == "RATE_LIMITED"
+    assert "RESOURCE_EXHAUSTED" not in msg_429
+    assert "15s" in msg_429
+
+    code_503, msg_503 = _friendly_agent_error(RuntimeError("503 UNAVAILABLE high demand"))
+    assert code_503 == "BUSY"
+    assert "UNAVAILABLE" not in msg_503
+
+    code_other, msg_other = _friendly_agent_error(RuntimeError("Traceback internal foo=secret"))
+    assert code_other == "AGENT_ERROR"
+    assert "secret" not in msg_other

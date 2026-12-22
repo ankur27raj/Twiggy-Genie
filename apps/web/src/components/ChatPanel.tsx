@@ -59,6 +59,22 @@ function makeId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function formatFriendlyChatError(raw: string): string {
+  const low = raw.toLowerCase();
+  if (raw.includes("429") || low.includes("resource_exhausted") || low.includes("quota")) {
+    return "Genie is taking a quick breather — please try again in a few seconds.";
+  }
+  if (raw.includes("503") || low.includes("unavailable") || low.includes("overloaded")) {
+    return "Genie is busy right now — please try again in a moment.";
+  }
+  if (low.includes("failed to fetch") || low.includes("networkerror")) {
+    return "Couldn't reach Genie right now — please wait a moment and try again.";
+  }
+  return raw.length > 140
+    ? "Genie ran into a hiccup — please try again."
+    : raw;
+}
+
 export function ChatPanel({
   user,
   agentStatus,
@@ -595,8 +611,9 @@ export function ChatPanel({
                     ) : null}
 
                     {msg.error && (
-                      <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                        {msg.error}
+                      <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                        <span>{formatFriendlyChatError(msg.error)}</span>
                       </div>
                     )}
                   </div>

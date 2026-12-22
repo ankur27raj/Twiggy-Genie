@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
+import re
 import time
 import uuid
 from typing import Any, AsyncGenerator
@@ -70,6 +72,36 @@ async def _fetch_user_profile(token: str) -> dict[str, Any]:
         raise HTTPException(status_code=resp.status_code, detail=resp.text)
     data = resp.json()
     return data.get("user", data)
+
+
+logger = logging.getLogger("twiggy_genie_agent")
+
+
+def _friendly_agent_error(exc: Exception) -> tuple[str, str]:
+    """Convert raw upstream/ADK exceptions into short, user-friendly messages (details stay in server logs)."""
+    raw = str(exc)
+    low = raw.lower()
+    if "429" in raw or "resource_exhausted" in low or "quota" in low or "rate limit" in low:
+        retry_match = re.search(r"retry\s+in\s+([0-9]+)", raw, re.IGNORECASE)
+        secs = f"~{retry_match.group(1)}s" if retry_match else "a few seconds"
+        return (
+            "RATE_LIMITED",
+            f"Genie is taking a quick breather — please try again in {secs}.",
+        )
+    if "503" in raw or "unavailable" in low or "overloaded" in low or "high demand" in low:
+        return (
+            "BUSY",
+            "Genie is experiencing high traffic right now. Please try again in a moment.",
+        )
+    if "timeout" in low or "timed out" in low:
+        return (
+            "TIMEOUT",
+            "That took a bit too long. Please try sending your message again.",
+        )
+    return (
+        "AGENT_ERROR",
+        "Genie ran into a hiccup. Please try again.",
+    )
 
 
 def _sse(event: str, payload: dict[str, Any]) -> str:
@@ -227,10 +259,12 @@ async def chat_stream(
                 },
             )
         except Exception as exc:
+            logger.exception("Agent chat stream failed (session=%s): %s", session_id, exc)
             while not queue.empty():
                 ev_name, ev_data = queue.get_nowait()
                 yield _sse(ev_name, ev_data)
-            yield _sse("error", {"message": str(exc)})
+            err_code, friendly_msg = _friendly_agent_error(exc)
+            yield _sse("error", {"code": err_code, "message": friendly_msg})
         finally:
             try:
                 await toolset.close()
