@@ -3,6 +3,13 @@
 > **Order food from any AI assistant over MCP.**  
 > Built for **India AI Open — Round 2 (AI Engineer · Build)**.
 
+### Live Deployment (`₹0` Free Tier — Render + Neon)
+- **Web App (Genie Chat, Browse, Live Orders, Group Orders):** https://twiggy-genie-web-fyil.onrender.com
+- **Commerce API:** https://twiggy-genie-api-m08y.onrender.com
+- **Remote MCP Server (Streamable HTTP):** `https://twiggy-genie-api-m08y.onrender.com/mcp`
+- **Google ADK Agent Service:** https://twiggy-genie-agent.onrender.com
+- **GitHub Repo:** https://github.com/ankur27raj/Twiggy-Genie
+
 Twiggy Genie exposes a 6-city Indian food-delivery platform (**120 restaurants, 3,000 dishes**) as a **remote Streamable HTTP MCP server (`/mcp`)** with code-enforced diet, allergen, closed-restaurant, budget, confirmation, and prompt-injection guardrails — plus **Genie**, a streaming React + Google ADK web agent that uses the exact same MCP tools.
 
 ---
@@ -29,7 +36,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full diagram, schema invariants, 
 ### 1. Create a Fresh Test Token (`POST /api/eval/token`)
 
 ```bash
-curl -X POST https://<YOUR-API-URL>/api/eval/token \
+curl -X POST https://twiggy-genie-api-m08y.onrender.com/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{
     "diet": "veg",
@@ -69,7 +76,7 @@ curl -X POST https://<YOUR-API-URL>/api/eval/token \
 **MCP Inspector:**
 1. Run `npx @modelcontextprotocol/inspector`
 2. Select transport **Streamable HTTP**
-3. URL: `http://localhost:4000/mcp` (or `https://<YOUR-API-URL>/mcp`)
+3. URL: `https://twiggy-genie-api-m08y.onrender.com/mcp` (or `http://localhost:4000/mcp` locally)
 4. Header: `Authorization: Bearer <token from POST /api/eval/token>`
 
 **Claude Desktop / Cursor config (`mcpServers`):**
@@ -77,7 +84,7 @@ curl -X POST https://<YOUR-API-URL>/api/eval/token \
 {
   "mcpServers": {
     "twiggy-genie": {
-      "url": "https://<YOUR-API-URL>/mcp",
+      "url": "https://twiggy-genie-api-m08y.onrender.com/mcp",
       "headers": {
         "Authorization": "Bearer <YOUR_TEST_TOKEN>"
       }
