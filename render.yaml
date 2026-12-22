@@ -12,8 +12,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: 4000
+      - key: NODE_VERSION
+        value: "22"
       - key: DATABASE_URL
         sync: false # Set your Neon pooled connection string in Render dashboard
       - key: CORS_ORIGINS
@@ -24,9 +24,11 @@ services:
     name: twiggy-genie-web
     runtime: static
     rootDir: apps/web
-    buildCommand: npm install && npm run build
+    buildCommand: npm install --include=dev && npm run build
     staticPublishPath: dist
     envVars:
+      - key: NODE_VERSION
+        value: "22"
       - key: VITE_API_URL
         sync: false # Set to https://twiggy-genie-api.onrender.com
       - key: VITE_AGENT_URL
