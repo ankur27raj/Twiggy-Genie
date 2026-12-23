@@ -16,6 +16,7 @@ import {
   resolveGroupParticipant,
   setGroupLockState,
   subscribeToGroup,
+  updateGroupItemQuantity,
 } from "../services/groupOrderService.js";
 
 export const groupOrdersRouter = Router();
@@ -144,6 +145,38 @@ groupOrdersRouter.post("/:id/items", optionalAuth, async (req, res, next) => {
     next(err);
   }
 });
+
+const updateItemQtySchema = z.object({
+  quantity: z.coerce.number().int().min(0).max(50),
+});
+
+groupOrdersRouter.patch(
+  "/:id/items/:itemId",
+  optionalAuth,
+  async (req, res, next) => {
+    try {
+      const groupId = String(req.params.id);
+      const me = await resolveGroupParticipant(
+        groupId,
+        req.user,
+        extractGuestToken(req)
+      );
+      if (!me) {
+        throw new AppError(401, "UNAUTHORIZED", "Missing participant token.");
+      }
+      const body = updateItemQtySchema.parse(req.body);
+      const group = await updateGroupItemQuantity(
+        groupId,
+        me,
+        String(req.params.itemId),
+        body.quantity
+      );
+      res.json({ group });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 groupOrdersRouter.delete(
   "/:id/items/:itemId",

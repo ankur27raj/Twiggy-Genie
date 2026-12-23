@@ -561,6 +561,20 @@ export async function addGroupItem(
   return data.group;
 }
 
+export async function updateGroupItem(
+  groupId: string,
+  itemId: string,
+  quantity: number,
+  guestToken?: string | null
+): Promise<GroupOrderView> {
+  const { data } = await api.patch(
+    `/api/groups/${groupId}/items/${itemId}`,
+    { quantity },
+    { headers: guestToken ? { "X-Group-Token": guestToken } : undefined }
+  );
+  return data.group;
+}
+
 export async function removeGroupItem(
   groupId: string,
   itemId: string,

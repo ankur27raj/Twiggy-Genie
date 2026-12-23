@@ -183,7 +183,17 @@ export function BrowsePanel({
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-stone-900">{g.title}</span>
-                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          g.status === "OPEN"
+                            ? "bg-emerald-50 text-emerald-700"
+                            : g.status === "LOCKED"
+                              ? "bg-amber-100 text-amber-800"
+                              : g.status === "ORDERED"
+                                ? "bg-blue-50 text-blue-700"
+                                : "bg-rose-50 text-rose-700"
+                        }`}
+                      >
                         {g.status}
                       </span>
                       <span className="text-[10px] text-amber-700">

@@ -675,6 +675,63 @@ export async function addGroupItem(
   return getGroupOrderView(group.id, participant);
 }
 
+export async function updateGroupItemQuantity(
+  groupId: string,
+  participant: GroupParticipantContext,
+  itemId: string,
+  quantity: number
+) {
+  const group = await fetchGroupRow(groupId);
+  if (group.expires_at.getTime() <= Date.now()) {
+    throw new AppError(
+      409,
+      "CONFIRMATION_EXPIRED",
+      "This group order link has expired."
+    );
+  }
+  if (group.status !== "OPEN") {
+    throw new AppError(
+      409,
+      "CONFLICT",
+      `Group order is ${group.status} and cannot be edited.`
+    );
+  }
+  if (!Number.isInteger(quantity) || quantity < 0 || quantity > MAX_QTY_PER_ITEM) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      `Quantity must be an integer between 0 and ${MAX_QTY_PER_ITEM}.`
+    );
+  }
+
+  if (quantity === 0) {
+    return removeGroupItem(groupId, participant, itemId);
+  }
+
+  const itemRes = await query<{ id: string; participant_id: string }>(
+    "SELECT id, participant_id FROM group_order_items WHERE id = $1 AND group_id = $2",
+    [itemId, group.id]
+  );
+  const item = itemRes.rows[0];
+  if (!item) {
+    throw new AppError(404, "NOT_FOUND", "Item not found in group order.");
+  }
+  if (!participant.is_host && item.participant_id !== participant.participant_id) {
+    throw new AppError(
+      403,
+      "FORBIDDEN",
+      "You can only edit your own items in this group order."
+    );
+  }
+
+  await query(
+    "UPDATE group_order_items SET quantity = $2, updated_at = NOW() WHERE id = $1",
+    [item.id, quantity]
+  );
+  notifyGroup(group.id);
+  return getGroupOrderView(group.id, participant);
+}
+
 export async function removeGroupItem(
   groupId: string,
   participant: GroupParticipantContext,

@@ -8,6 +8,7 @@ import {
   Copy,
   Flame,
   Lock,
+  Minus,
   Plus,
   Trash2,
   Unlock,
@@ -30,6 +31,7 @@ import {
   removeGroupItem,
   setGroupLock,
   setStoredGroupToken,
+  updateGroupItem,
   type GroupCheckoutPreview,
   type GroupMenuDish,
   type GroupOrderView,
@@ -167,6 +169,17 @@ export function GroupOrderPage({ groupId, onBackHome }: GroupOrderPageProps) {
         kind: "err",
         text: `${e.code ? `[${e.code}] ` : ""}${e.message}`,
       });
+    }
+  };
+
+  const handleSetQuantity = async (itemId: string, nextQty: number) => {
+    setFeedback(null);
+    try {
+      const updated = await updateGroupItem(groupId, itemId, nextQty, guestToken);
+      setGroup(updated);
+      setPreview(null);
+    } catch (err) {
+      setFeedback({ kind: "err", text: extractApiError(err).message });
     }
   };
 
@@ -331,10 +344,10 @@ export function GroupOrderPage({ groupId, onBackHome }: GroupOrderPageProps) {
                 <h1 className="text-sm font-extrabold text-stone-900">
                   {group.title}
                 </h1>
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-                  {group.status}
-                </span>
+                <GroupStatusBadge
+                  status={isExpired ? "CANCELLED" : group.status}
+                  label={isExpired ? "EXPIRED" : group.status}
+                />
               </div>
               <div className="flex items-center gap-2 text-[11px] text-stone-500">
                 <UtensilsCrossed className="h-3 w-3 text-orange-500" />
@@ -575,20 +588,62 @@ export function GroupOrderPage({ groupId, onBackHome }: GroupOrderPageProps) {
                       </div>
                     )}
                   </div>
-                  {canEdit && (
-                    <button
-                      type="button"
-                      onClick={() => void handleAdd(dish)}
-                      className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold ${
-                        dish.safe_for_me
-                          ? "bg-orange-500 text-white hover:bg-orange-600"
-                          : "border border-stone-200 bg-white text-stone-500"
-                      }`}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      {dish.safe_for_me ? "Add" : "Try"}
-                    </button>
-                  )}
+                  {canEdit && (() => {
+                    const myItem = group.items.find(
+                      (i) =>
+                        i.participant_id === me?.participant_id &&
+                        i.dish_id === dish.id
+                    );
+                    if (myItem) {
+                      return (
+                        <div className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-orange-300 bg-orange-50">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleSetQuantity(
+                                myItem.item_id,
+                                myItem.quantity - 1
+                              )
+                            }
+                            className="p-1.5 text-orange-700 hover:bg-orange-100 rounded-l-lg"
+                            title="Decrease quantity"
+                          >
+                            <Minus className="h-3.5 w-3.5" />
+                          </button>
+                          <span className="min-w-[22px] text-center text-xs font-bold text-orange-900">
+                            {myItem.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleSetQuantity(
+                                myItem.item_id,
+                                myItem.quantity + 1
+                              )
+                            }
+                            className="p-1.5 text-orange-700 hover:bg-orange-100 rounded-r-lg"
+                            title="Increase quantity"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      );
+                    }
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => void handleAdd(dish)}
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold ${
+                          dish.safe_for_me
+                            ? "bg-orange-500 text-white hover:bg-orange-600"
+                            : "border border-stone-200 bg-white text-stone-500"
+                        }`}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        {dish.safe_for_me ? "Add" : "Try"}
+                      </button>
+                    );
+                  })()}
                 </div>
               ))}
             </div>
@@ -684,8 +739,41 @@ export function GroupOrderPage({ groupId, onBackHome }: GroupOrderPageProps) {
                                   </div>
                                 )}
                               </div>
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-medium">
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {canDel && (
+                                  <div className="inline-flex items-center rounded-lg border border-stone-200 bg-white">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleSetQuantity(
+                                          item.item_id,
+                                          item.quantity - 1
+                                        )
+                                      }
+                                      className="p-1 text-stone-600 hover:text-orange-600"
+                                      title="Decrease quantity"
+                                    >
+                                      <Minus className="h-3 w-3" />
+                                    </button>
+                                    <span className="min-w-[18px] text-center text-[11px] font-bold text-stone-900">
+                                      {item.quantity}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleSetQuantity(
+                                          item.item_id,
+                                          item.quantity + 1
+                                        )
+                                      }
+                                      className="p-1 text-stone-600 hover:text-orange-600"
+                                      title="Increase quantity"
+                                    >
+                                      <Plus className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                )}
+                                <span className="min-w-[42px] text-right font-medium">
                                   ₹{item.line_total}
                                 </span>
                                 {canDel && (
@@ -693,6 +781,7 @@ export function GroupOrderPage({ groupId, onBackHome }: GroupOrderPageProps) {
                                     type="button"
                                     onClick={() => void handleRemove(item.item_id)}
                                     className="text-stone-400 hover:text-rose-500"
+                                    title="Remove entire item"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />
                                   </button>
@@ -798,5 +887,34 @@ export function GroupOrderPage({ groupId, onBackHome }: GroupOrderPageProps) {
         </div>
       </main>
     </div>
+  );
+}
+
+function GroupStatusBadge({
+  status,
+  label,
+}: {
+  status: "OPEN" | "LOCKED" | "ORDERED" | "CANCELLED";
+  label: string;
+}) {
+  const styles: Record<typeof status, string> = {
+    OPEN: "bg-emerald-50 text-emerald-700",
+    LOCKED: "bg-amber-100 text-amber-800",
+    ORDERED: "bg-blue-50 text-blue-700",
+    CANCELLED: "bg-rose-50 text-rose-700",
+  };
+  const dotStyles: Record<typeof status, string> = {
+    OPEN: "bg-emerald-500 animate-pulse",
+    LOCKED: "bg-amber-500",
+    ORDERED: "bg-blue-500",
+    CANCELLED: "bg-rose-500",
+  };
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${styles[status]}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${dotStyles[status]}`} />
+      {label}
+    </span>
   );
 }
