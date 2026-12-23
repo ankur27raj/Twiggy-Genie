@@ -5,6 +5,33 @@ from typing import Any
 
 HIGH_VALUE_THRESHOLD_INR = 2000
 
+# Distinctive Roman-script Hinglish tokens (excludes ambiguous English words like "do", "me", "to").
+_HINGLISH_TOKEN_RE = re.compile(
+    r"\b("
+    r"kuch|mujhe|mujhko|dikhao|dikha|bhej|bhejo|andar|nahi|nhi|mat|dalna|daalna|"
+    r"mera|meri|mere|pichla|pichle|haan|haa|kardo|karo|karna|kya|hai|hain|"
+    r"chahiye|mein|wala|wali|wale|thoda|abhi|bhi|aur|kaisa|kaisi|kaise|"
+    r"kitna|kitne|kaun|kaunsa|batao|bata|ruko|theek|thik|bilkul|yaar|bhai|"
+    r"khana|khaana|khila|mangwa|mangwao|order\s+kar|banado|teekha|tikha|sasta|"
+    r"garam|halka|jaldi|dono|ekdum|sirf|saath|pe|ka|ki|ke|se|ko|par|ho"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def detect_reply_language(user_message: str) -> str:
+    """Detect whether the user's latest message is written in Hinglish or English."""
+    text = (user_message or "").strip()
+    if not text:
+        return "English"
+    # Devanagari characters always count as Hindi/Hinglish.
+    if re.search(r"[\u0900-\u097F]", text):
+        return "Hinglish"
+    matches = _HINGLISH_TOKEN_RE.findall(text)
+    if matches:
+        return "Hinglish"
+    return "English"
+
 # Mirrors and extends the Node MCP sanitizer so prompt injections are defended in both layers.
 _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p, re.IGNORECASE)

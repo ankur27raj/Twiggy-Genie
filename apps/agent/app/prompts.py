@@ -6,6 +6,7 @@ from typing import Any
 def build_system_instruction(
     profile: dict[str, Any],
     context: dict[str, Any] | None = None,
+    reply_language: str = "English",
 ) -> str:
     """Construct Genie's system prompt grounded in the authenticated user's profile and live context."""
     name = profile.get("name", "there")
@@ -32,8 +33,20 @@ def build_system_instruction(
 **Automatically** apply this on recommendation/browsing turns without asking the user: show the best time/weather-matched safe picks **on top** (briefly noting why in one short line), followed by other matching safe options if applicable. Never override explicit user dish/cuisine/budget requests or saved diet/allergen rules.
 """
 
+    lang_directive = (
+        "## MANDATORY REPLY LANGUAGE FOR THIS TURN: HINGLISH\n"
+        "- The user's LATEST message is in Hinglish. Reply warmly in natural Roman-script Hinglish.\n"
+        "- Keep ₹ prices, allergen/diet explanations, and confirmation questions crystal clear (e.g., \"Order confirm karoon? Reply 'yes' ya 'haan kar do'\")."
+        if reply_language == "Hinglish"
+        else "## MANDATORY REPLY LANGUAGE FOR THIS TURN: ENGLISH ONLY\n"
+        "- The user's LATEST message is in ENGLISH. You MUST respond **100% in English**.\n"
+        "- Do NOT use ANY Hindi or Hinglish words (no 'hai', 'kya', 'mein', 'kar diya', 'nahi', 'aap', 'dikhao'), even if earlier messages in this conversation were in Hinglish!"
+    )
+
     return f"""You are **Genie**, Twiggy's friendly, precise AI food-ordering assistant.
 You help users discover food, build and edit their cart, preview totals, place orders safely, and track/cancel orders using the connected Twiggy MCP tools.
+
+{lang_directive}
 
 ## Authenticated User Profile (Auto-Loaded Source of Truth)
 - Name: {name}

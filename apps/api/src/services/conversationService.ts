@@ -22,6 +22,7 @@ export interface ConversationMessageInput {
 
 export interface ConversationMessageView {
   id: string;
+  seq: number;
   role: "user" | "assistant";
   content: string;
   tool_events: unknown[];
@@ -41,6 +42,7 @@ interface ConvSummaryRow {
 
 interface ConvMessageRow {
   id: string;
+  seq: string;
   role: "user" | "assistant";
   content: string;
   tool_events: unknown[];
@@ -111,10 +113,10 @@ export async function getConversation(
   }
 
   const msgRes = await query<ConvMessageRow>(
-    `SELECT id, role, content, tool_events, latency_ms, tool_calls, error, created_at
+    `SELECT id, seq::text, role, content, tool_events, latency_ms, tool_calls, error, created_at
      FROM conversation_messages
      WHERE conversation_id = $1 AND user_id = $2
-     ORDER BY created_at ASC, id ASC`,
+     ORDER BY seq ASC, created_at ASC, CASE WHEN role = 'user' THEN 0 ELSE 1 END ASC`,
     [conversationId, user.id]
   );
 
@@ -125,6 +127,7 @@ export async function getConversation(
     updated_at: conv.updated_at.toISOString(),
     messages: msgRes.rows.map((m) => ({
       id: m.id,
+      seq: Number(m.seq),
       role: m.role,
       content: m.content,
       tool_events: Array.isArray(m.tool_events) ? m.tool_events : [],
@@ -171,12 +174,17 @@ export async function appendConversationMessages(
       );
     }
 
-    for (const msg of messages) {
+    // Step timestamps monotonically (+1ms per message) AND rely on BIGSERIAL seq
+    // so user/assistant turns are guaranteed to load in exact chronological order.
+    const baseMs = Date.now();
+    for (let idx = 0; idx < messages.length; idx += 1) {
+      const msg = messages[idx];
+      const msgTimestamp = new Date(baseMs + idx);
       await client.query(
         `INSERT INTO conversation_messages (
-           id, conversation_id, user_id, role, content, tool_events, latency_ms, tool_calls, error
+           id, conversation_id, user_id, role, content, tool_events, latency_ms, tool_calls, error, created_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10)
          ON CONFLICT (id) DO UPDATE SET
            content = EXCLUDED.content,
            tool_events = EXCLUDED.tool_events,
@@ -194,6 +202,7 @@ export async function appendConversationMessages(
           msg.latency_ms ?? null,
           msg.tool_calls ?? null,
           msg.error ?? null,
+          msgTimestamp,
         ]
       );
     }

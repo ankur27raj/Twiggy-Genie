@@ -7,6 +7,7 @@ from google.adk.tools.mcp_tool import McpToolset, StreamableHTTPConnectionParams
 
 from .callbacks import RequestTraceHooks
 from .config import settings
+from .guardrails import detect_reply_language
 from .prompts import build_system_instruction
 
 
@@ -15,8 +16,10 @@ def create_request_agent(
     bearer_token: str,
     hooks: RequestTraceHooks,
     context: dict[str, Any] | None = None,
+    latest_user_message: str = "",
 ) -> tuple[LlmAgent, McpToolset]:
     """Build a request-scoped Google ADK agent + MCPToolset bound strictly to one user's token."""
+    reply_language = detect_reply_language(latest_user_message)
     toolset = McpToolset(
         connection_params=StreamableHTTPConnectionParams(
             url=settings.mcp_url,
@@ -32,7 +35,11 @@ def create_request_agent(
         name="twiggy_genie",
         model=settings.gemini_model,
         description="Twiggy Genie AI food ordering assistant over MCP.",
-        instruction=build_system_instruction(user_profile, context=context),
+        instruction=build_system_instruction(
+            user_profile,
+            context=context,
+            reply_language=reply_language,
+        ),
         tools=[toolset],
         before_tool_callback=hooks.before_tool_callback,
         after_tool_callback=hooks.after_tool_callback,

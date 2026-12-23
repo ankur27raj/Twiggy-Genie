@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from app.callbacks import RequestTraceHooks
 from app.guardrails import (
+    detect_reply_language,
     is_explicit_high_value_confirmation,
     is_explicit_order_confirmation,
     sanitize_payload,
@@ -157,3 +158,14 @@ def test_friendly_agent_error_hides_raw_provider_payloads():
     code_other, msg_other = _friendly_agent_error(RuntimeError("Traceback internal foo=secret"))
     assert code_other == "AGENT_ERROR"
     assert "secret" not in msg_other
+
+
+def test_detect_reply_language():
+    assert detect_reply_language("Add 1 chilli paneer") == "English"
+    assert detect_reply_language("Can you order butterscotch ice cream?") == "English"
+    assert detect_reply_language("Do you have anything spicy under 300?") == "English"
+    assert detect_reply_language("yes, place the order") == "English"
+    assert detect_reply_language("kuch spicy 300 ke andar") == "Hinglish"
+    assert detect_reply_language("haan kar do") == "Hinglish"
+    assert detect_reply_language("mera pichla order dikhao") == "Hinglish"
+    assert detect_reply_language("कच मसालेदार दिखाओ") == "Hinglish"

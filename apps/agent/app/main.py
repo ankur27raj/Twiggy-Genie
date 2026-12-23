@@ -190,7 +190,13 @@ async def chat_stream(
             latest_user_message=body.message,
             emit_event=emit,
         )
-        agent, toolset = create_request_agent(user, token, hooks, context=body.context)
+        agent, toolset = create_request_agent(
+            user,
+            token,
+            hooks,
+            context=body.context,
+            latest_user_message=body.message,
+        )
         runner = Runner(
             agent=agent,
             app_name=APP_NAME,

@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  CloudRain,
   History,
   MessageSquare,
   Mic,
@@ -13,7 +12,6 @@ import {
   Send,
   ShieldAlert,
   Sparkles,
-  Sun,
   Trash2,
   Volume2,
   VolumeX,
@@ -59,6 +57,10 @@ function makeId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function activeSessionKey(userId: string): string {
+  return `twiggy_active_session_${userId}`;
+}
+
 function formatFriendlyChatError(raw: string): string {
   const low = raw.toLowerCase();
   if (raw.includes("429") || low.includes("resource_exhausted") || low.includes("quota")) {
@@ -89,7 +91,7 @@ export function ChatPanel({
   const [sessionId, setSessionId] = useState<string>(() => makeId("sess"));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [contextInfo, setContextInfo] = useState<ContextInfo | null>(null);
+  const [suggestingNow, setSuggestingNow] = useState(false);
   const [input, setInput] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -104,34 +106,22 @@ export function ChatPanel({
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // Fetch live time-of-day + weather context for user's city
-  useEffect(() => {
-    let active = true;
-    void fetchContext()
-      .then((ctx) => {
-        if (active) setContextInfo(ctx);
-      })
-      .catch(() => {
-        // Non-critical enhancement
-      });
-    return () => {
-      active = false;
-    };
-  }, [user.city, user.diet, user.default_budget]);
-
-  // Load saved conversations from Neon Postgres on mount (and resume latest if any)
+  // Load saved conversations from Neon Postgres on mount.
+  // Respect the user's last active state (so New chat -> refresh stays on a clean New chat!).
   useEffect(() => {
     let active = true;
     setHistoryLoading(true);
+    const savedActive = sessionStorage.getItem(activeSessionKey(user.id));
+
     void listConversations()
       .then(async (list) => {
         if (!active) return;
         setConversations(list);
-        if (list.length > 0 && messages.length === 0) {
-          const latest = await getConversation(list[0].id);
+        if (savedActive && savedActive !== "new" && list.some((c) => c.id === savedActive)) {
+          const restored = await getConversation(savedActive);
           if (!active) return;
-          setSessionId(latest.id);
-          setMessages(latest.messages);
+          setSessionId(restored.id);
+          setMessages(restored.messages);
         }
       })
       .catch(() => {
@@ -143,17 +133,14 @@ export function ChatPanel({
     return () => {
       active = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user.id]);
 
-  const starterPrompts = contextInfo?.starter_prompts?.length
-    ? contextInfo.starter_prompts
-    : [
-        `Order something spicy under ₹300 in 30 min`,
-        `Kuch spicy ₹300 ke andar dikhao`,
-        `Show my past orders`,
-        `Something nice`,
-      ];
+  const starterPrompts = [
+    `Order something spicy under ₹300 in 30 min`,
+    `Kuch spicy ₹300 ke andar dikhao`,
+    `Show my past orders`,
+    `Something nice`,
+  ];
 
   const handleNewChat = () => {
     if (isStreaming) {
@@ -162,7 +149,8 @@ export function ChatPanel({
     }
     voiceOut.stop();
     voiceIn.stop();
-    // Current chat is already saved in Postgres after each turn.
+    // Remember that user intentionally started a fresh chat (survives page refresh!)
+    sessionStorage.setItem(activeSessionKey(user.id), "new");
     setSessionId(makeId("sess"));
     setMessages([]);
     setHistoryOpen(false);
@@ -175,6 +163,7 @@ export function ChatPanel({
     }
     try {
       const full = await getConversation(conv.id);
+      sessionStorage.setItem(activeSessionKey(user.id), full.id);
       setSessionId(full.id);
       setMessages(full.messages);
       setHistoryOpen(false);
@@ -194,16 +183,41 @@ export function ChatPanel({
     ]);
     setConversations((prev) => prev.filter((c) => c.id !== convId));
     if (convId === sessionId) {
+      sessionStorage.setItem(activeSessionKey(user.id), "new");
       setSessionId(makeId("sess"));
       setMessages([]);
     }
   };
 
-  const sendMessage = async (textRaw: string) => {
+  // Fetch REAL-TIME IST + weather only when clicked (never shows a stale clock!)
+  const handleSuggestForNow = async () => {
+    if (isStreaming || suggestingNow) return;
+    setSuggestingNow(true);
+    try {
+      const ctx = await fetchContext();
+      const weatherPart =
+        ctx.weather_available && ctx.temperature_c !== null && ctx.weather_condition
+          ? `, ${ctx.temperature_c}°C ${ctx.weather_condition}`
+          : "";
+      const prompt = `Suggest a great food option for right now in ${ctx.city} (${ctx.time_of_day}, ${ctx.local_time}${weatherPart}). Put the best matching safe picks on top within my budget.`;
+      await sendMessage(prompt, ctx);
+    } catch {
+      await sendMessage(
+        `Suggest a great food option for right now in ${user.city} within my budget.`
+      );
+    } finally {
+      setSuggestingNow(false);
+    }
+  };
+
+  const sendMessage = async (textRaw: string, freshContext?: ContextInfo) => {
     const text = textRaw.trim();
     if (!text || isStreaming) return;
     const token = getStoredToken();
     if (!token) return;
+
+    // Persist active conversation ID so page refresh returns to this exact chat.
+    sessionStorage.setItem(activeSessionKey(user.id), sessionId);
 
     const userMsg: ChatMessage = {
       id: makeId("u"),
@@ -243,13 +257,13 @@ export function ChatPanel({
         body: {
           message: text,
           session_id: sessionId,
-          context: contextInfo
+          context: freshContext
             ? {
-                time_of_day: contextInfo.time_of_day,
-                local_time: contextInfo.local_time,
-                temperature_c: contextInfo.temperature_c,
-                weather_condition: contextInfo.weather_condition,
-                suggestion_hint: contextInfo.suggestion_hint,
+                time_of_day: freshContext.time_of_day,
+                local_time: freshContext.local_time,
+                temperature_c: freshContext.temperature_c,
+                weather_condition: freshContext.weather_condition,
+                suggestion_hint: freshContext.suggestion_hint,
               }
             : undefined,
         },
@@ -500,39 +514,21 @@ export function ChatPanel({
         </div>
       )}
 
-      {/* Live time-of-day + weather suggestion bar */}
-      {contextInfo && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 bg-gradient-to-r from-orange-50/60 to-amber-50/40 px-4 py-1.5 text-[11px] text-stone-600">
-          <span className="inline-flex items-center gap-1.5 font-medium text-stone-700">
-            {contextInfo.is_rainy ? (
-              <CloudRain className="h-3.5 w-3.5 text-sky-600" />
-            ) : (
-              <Sun className="h-3.5 w-3.5 text-amber-500" />
-            )}
-            <span>
-              {contextInfo.time_of_day} · {contextInfo.local_time}
-              {contextInfo.weather_available &&
-                contextInfo.temperature_c !== null && (
-                  <>
-                    {" "}
-                    · {contextInfo.temperature_c}°C {contextInfo.weather_condition}
-                  </>
-                )}
-            </span>
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              if (contextInfo.starter_prompts[0]) {
-                void sendMessage(contextInfo.starter_prompts[0]);
-              }
-            }}
-            className="text-[11px] font-semibold text-orange-700 hover:underline"
-          >
-            Suggest for now →
-          </button>
-        </div>
-      )}
+      {/* On-demand real-time food suggestion bar (no stale clock!) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 bg-gradient-to-r from-orange-50/60 to-amber-50/40 px-4 py-1.5 text-[11px] text-stone-600">
+        <span className="inline-flex items-center gap-1.5 text-stone-600">
+          <Sparkles className="h-3.5 w-3.5 text-orange-500" />
+          Not sure what to order right now?
+        </span>
+        <button
+          type="button"
+          disabled={isStreaming || suggestingNow}
+          onClick={() => void handleSuggestForNow()}
+          className="inline-flex items-center gap-1 rounded-full border border-orange-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-orange-700 transition hover:bg-orange-50 disabled:opacity-50"
+        >
+          {suggestingNow ? "Checking live weather…" : "Suggest for right now →"}
+        </button>
+      </div>
 
       {/* Warning banner if agent missing Gemini key */}
       {agentStatus === "no_key" && (
