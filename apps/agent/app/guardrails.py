@@ -32,6 +32,59 @@ def detect_reply_language(user_message: str) -> str:
         return "Hinglish"
     return "English"
 
+
+# Strong food/order signal words — if present, never short-circuit as off-topic.
+_FOOD_DOMAIN_RE = re.compile(
+    r"\b("
+    r"food|eat|hungry|lunch|dinner|breakfast|snack|brunch|meal|dish|menu|restaurant|"
+    r"order|cart|checkout|delivery|eta|spicy|jain|veg|vegetarian|nonveg|non-veg|egg|eggetarian|"
+    r"allerg|peanut|dairy|gluten|soy|shellfish|fish|biryani|dosa|idli|paneer|chicken|mutton|"
+    r"prawn|crab|noodle|rice|dal|chole|pav|puri|chaat|salad|dessert|brownie|jamun|rasmalai|"
+    r"custard|chinese|south indian|north indian|seafood|street food|khana|khaana|bhook|mangwa"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Unambiguous non-food topics caught at 0-token cost before calling Gemini.
+_CLEARLY_OFF_TOPIC_RE = re.compile(
+    r"\b("
+    r"dhoni|kohli|rohit sharma|sachin|messi|ronaldo|cricket|ipl|csk|rcb|football|fifa|"
+    r"nba|tennis|olympics|world cup|retired from|batting|bowling|match score|"
+    r"modi|biden|trump|election|parliament|prime minister|president|politics|senate|"
+    r"python code|javascript|typescript|write code|debug|algorithm|leetcode|sql query|"
+    r"react component|dockerfile|kubernetes|git commit|regex|compile|"
+    r"stock price|nifty|sensex|bitcoin|crypto|ethereum|mutual fund|share market|"
+    r"solve equation|calculus|derivative|integral|homework|essay on|poem about|"
+    r"movie review|box office|netflix|bollywood|hollywood|oscar|horoscope|astrology|"
+    r"capital of|who invented|when was .* born|tallest mountain|speed of light"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_clearly_off_topic(user_message: str) -> bool:
+    """Conservatively detect blatantly non-food queries so we reject early at zero LLM token cost."""
+    text = (user_message or "").strip()
+    if not text:
+        return False
+    if _FOOD_DOMAIN_RE.search(text):
+        return False
+    return bool(_CLEARLY_OFF_TOPIC_RE.search(text))
+
+
+def build_off_topic_reply(language: str) -> str:
+    if language == "Hinglish":
+        return (
+            "Main sirf Twiggy food ordering mein madad kar sakta hoon — jaise restaurants dhundhna, "
+            "menu dekhna, cart manage karna, order place/track karna, ya abhi ke liye food suggest karna. "
+            "Bataiye, aaj kya khana pasand karenge?"
+        )
+    return (
+        "I can only help with Twiggy food ordering — discovering restaurants, checking menus, "
+        "managing your cart, placing or tracking orders, and suggesting meals for your taste and budget. "
+        "What would you like to eat today?"
+    )
+
 # Mirrors and extends the Node MCP sanitizer so prompt injections are defended in both layers.
 _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p, re.IGNORECASE)

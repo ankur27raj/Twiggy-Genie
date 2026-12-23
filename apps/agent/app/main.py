@@ -13,6 +13,7 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.runners import Runner
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -20,6 +21,11 @@ from pydantic import BaseModel, Field
 from .agent_factory import create_request_agent
 from .callbacks import RequestTraceHooks
 from .config import settings
+from .guardrails import (
+    build_off_topic_reply,
+    detect_reply_language,
+    is_clearly_off_topic,
+)
 from .session_store import APP_NAME, store
 
 app = FastAPI(
@@ -186,6 +192,44 @@ async def chat_stream(
         yield _sse("meta", {"session_id": session_id, "model": settings.gemini_model})
         store.append_message(session_id, user_id, "user", body.message)
 
+        # Zero-token early scope rejection for blatantly off-topic queries (sports, coding, trivia, etc.).
+        if is_clearly_off_topic(body.message):
+            lang = detect_reply_language(body.message)
+            refusal = build_off_topic_reply(lang)
+            guardrail_ev = {
+                "code": "OUT_OF_SCOPE",
+                "tool": "scope_guard",
+                "message": "Off-topic query rejected before calling the LLM (0 tokens used).",
+            }
+            yield _sse("guardrail", guardrail_ev)
+            for token_chunk in refusal.split(" "):
+                yield _sse("token", {"text": token_chunk + " "})
+                await asyncio.sleep(0.01)
+            store.append_message(
+                session_id,
+                user_id,
+                "assistant",
+                refusal,
+                tool_events=[{"event": "guardrail", **guardrail_ev}],
+            )
+            yield _sse(
+                "done",
+                {
+                    "session_id": session_id,
+                    "reply": refusal,
+                    "tool_calls": 0,
+                    "guardrail_blocks": [guardrail_ev],
+                    "sanitized_injections": 0,
+                    "latency_ms": round((time.monotonic() - t0) * 1000, 1),
+                    "usage": {
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                    },
+                },
+            )
+            return
+
         hooks = RequestTraceHooks(
             latest_user_message=body.message,
             emit_event=emit,
@@ -208,11 +252,15 @@ async def chat_stream(
             parts=[types.Part.from_text(text=body.message)],
         )
 
+        run_config = RunConfig(streaming_mode=StreamingMode.SSE)
+        saw_partial_in_turn = False
+
         try:
             async for event in runner.run_async(
                 user_id=user_id,
                 session_id=session_id,
                 new_message=new_message,
+                run_config=run_config,
             ):
                 # Flush any callback events emitted before this ADK event.
                 while not queue.empty():
@@ -227,11 +275,23 @@ async def chat_stream(
                     completion_tokens += c_tok
 
                 if event.content and event.content.parts:
-                    for part in event.content.parts:
-                        text = getattr(part, "text", None)
-                        if text and event.author == agent.name:
-                            reply_parts.append(text)
-                            yield _sse("token", {"text": text})
+                    is_partial = bool(getattr(event, "partial", False))
+                    if is_partial:
+                        saw_partial_in_turn = True
+                        for part in event.content.parts:
+                            text = getattr(part, "text", None)
+                            if text and event.author == agent.name:
+                                reply_parts.append(text)
+                                yield _sse("token", {"text": text})
+                    else:
+                        if not saw_partial_in_turn:
+                            for part in event.content.parts:
+                                text = getattr(part, "text", None)
+                                if text and event.author == agent.name:
+                                    reply_parts.append(text)
+                                    yield _sse("token", {"text": text})
+                        # Reset for any subsequent model turn (e.g., after a tool call).
+                        saw_partial_in_turn = False
 
             # Drain any remaining callback events.
             while not queue.empty():

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from app.callbacks import RequestTraceHooks
 from app.guardrails import (
     detect_reply_language,
+    is_clearly_off_topic,
     is_explicit_high_value_confirmation,
     is_explicit_order_confirmation,
     sanitize_payload,
@@ -169,3 +170,19 @@ def test_detect_reply_language():
     assert detect_reply_language("haan kar do") == "Hinglish"
     assert detect_reply_language("mera pichla order dikhao") == "Hinglish"
     assert detect_reply_language("कच मसालेदार दिखाओ") == "Hinglish"
+
+
+def test_is_clearly_off_topic():
+    # Clearly irrelevant -> blocked at 0-token cost
+    assert is_clearly_off_topic("Is Dhoni retired from all formats?") is True
+    assert is_clearly_off_topic("Write python code for fibonacci") is True
+    assert is_clearly_off_topic("What is the stock price of TCS today?") is True
+    assert is_clearly_off_topic("Who won the election?") is True
+    # Valid / ambiguous food intents -> NEVER blocked
+    assert is_clearly_off_topic("something nice") is False
+    assert is_clearly_off_topic("make it two") is False
+    assert is_clearly_off_topic("yes") is False
+    assert is_clearly_off_topic("haan kar do") is False
+    assert is_clearly_off_topic("order something spicy under 300") is False
+    assert is_clearly_off_topic("Can you order butterscotch ice cream?") is False
+    assert is_clearly_off_topic("kuch spicy 300 ke andar") is False

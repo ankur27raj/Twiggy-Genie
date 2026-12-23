@@ -737,7 +737,8 @@ function AgentBadge({
 }
 
 function ToolTraceList({ events }: { events: ToolTraceEvent[] }) {
-  const [expanded, setExpanded] = useState(true);
+  // Collapsed by default so the chat stays clean; click to expand details.
+  const [expanded, setExpanded] = useState(false);
   const guardrails = events.filter((e) => e.kind === "guardrail");
   const results = events.filter((e) => e.kind === "tool_result");
 
