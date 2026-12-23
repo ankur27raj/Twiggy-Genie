@@ -18,6 +18,7 @@ import { COMMON_ALLERGENS, type Diet } from "../types";
 import {
   API_BASE_URL,
   addGroupItem,
+  cancelGroupOrder,
   extractApiError,
   fetchGroupMenu,
   fetchGroupOrder,
@@ -61,10 +62,17 @@ export function GroupOrderPage({ groupId, onBackHome }: GroupOrderPageProps) {
   const [joinAllergens, setJoinAllergens] = useState<string[]>([]);
   const [joining, setJoining] = useState(false);
 
-  // Host checkout
+  // Host checkout & expiry countdown
   const [preview, setPreview] = useState<GroupCheckoutPreview | null>(null);
   const [confirmHighValue, setConfirmHighValue] = useState(false);
+  const [confirmCancelGroup, setConfirmCancelGroup] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
 
   const loadAll = useCallback(
     async (tok: string | null) => {
@@ -188,6 +196,44 @@ export function GroupOrderPage({ groupId, onBackHome }: GroupOrderPageProps) {
     }
   };
 
+  // Cancelling preview UNLOCKS the group again so everyone can keep editing!
+  const handleCancelPreview = async () => {
+    setBusy(true);
+    setPreview(null);
+    setConfirmHighValue(false);
+    try {
+      const updated = await setGroupLock(groupId, false);
+      setGroup(updated);
+      setFeedback({
+        kind: "ok",
+        text: "Checkout preview cancelled — group is unlocked so everyone can add items again.",
+      });
+    } catch (err) {
+      setFeedback({ kind: "err", text: extractApiError(err).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCancelGroup = async () => {
+    setBusy(true);
+    setFeedback(null);
+    setPreview(null);
+    try {
+      const updated = await cancelGroupOrder(groupId);
+      setGroup(updated);
+      setConfirmCancelGroup(false);
+      setFeedback({
+        kind: "ok",
+        text: "Group order cancelled. This share link is now closed.",
+      });
+    } catch (err) {
+      setFeedback({ kind: "err", text: extractApiError(err).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handlePreviewCheckout = async () => {
     setBusy(true);
     setFeedback(null);
@@ -251,7 +297,18 @@ export function GroupOrderPage({ groupId, onBackHome }: GroupOrderPageProps) {
 
   const me = group.me;
   const isHost = Boolean(me?.is_host);
-  const canEdit = group.status === "OPEN" && Boolean(me);
+  const msLeft = new Date(group.expires_at).getTime() - nowMs;
+  const isExpired =
+    Boolean(group.is_expired) ||
+    ((group.status === "OPEN" || group.status === "LOCKED") && msLeft <= 0);
+  const expiryLabel = isExpired
+    ? "Expired"
+    : msLeft >= 60 * 60 * 1000
+      ? `Expires in ${Math.floor(msLeft / (60 * 60 * 1000))}h ${Math.floor(
+          (msLeft % (60 * 60 * 1000)) / 60_000
+        )}m`
+      : `Expires in ${Math.max(1, Math.ceil(msLeft / 60_000))}m`;
+  const canEdit = group.status === "OPEN" && !isExpired && Boolean(me);
 
   return (
     <div className="min-h-screen bg-[#FFFBF7]">
@@ -286,25 +343,70 @@ export function GroupOrderPage({ groupId, onBackHome }: GroupOrderPageProps) {
                 <span className="inline-flex items-center gap-0.5">
                   <Clock className="h-3 w-3" />~{group.restaurant.eta_minutes}m
                 </span>
+                {(group.status === "OPEN" || group.status === "LOCKED") && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                      isExpired
+                        ? "bg-rose-100 text-rose-700"
+                        : "bg-amber-100 text-amber-800"
+                    }`}
+                  >
+                    {expiryLabel}
+                  </span>
+                )}
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleCopyLink()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-3 py-1.5 text-xs font-bold text-orange-700 hover:bg-orange-100"
-          >
-            {copied ? (
-              <>
-                <Check className="h-3.5 w-3.5" /> Link copied!
-              </>
-            ) : (
-              <>
-                <Copy className="h-3.5 w-3.5" /> Copy share link
-              </>
-            )}
-          </button>
+          <div className="flex items-center gap-2">
+            {isHost &&
+              (group.status === "OPEN" || group.status === "LOCKED") &&
+              !isExpired &&
+              (!confirmCancelGroup ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmCancelGroup(true)}
+                  className="rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                >
+                  Cancel group
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px]">
+                  <span className="font-semibold text-rose-800">Cancel link?</span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleCancelGroup()}
+                    className="rounded-lg bg-rose-600 px-2 py-0.5 font-bold text-white"
+                  >
+                    Yes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmCancelGroup(false)}
+                    className="rounded-lg px-1.5 py-0.5 font-medium text-stone-600"
+                  >
+                    No
+                  </button>
+                </div>
+              ))}
+            <button
+              type="button"
+              onClick={() => void handleCopyLink()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-3 py-1.5 text-xs font-bold text-orange-700 hover:bg-orange-100"
+            >
+              {copied ? (
+                <>
+                  <Check className="h-3.5 w-3.5" /> Link copied!
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" /> Copy share link
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -332,7 +434,15 @@ export function GroupOrderPage({ groupId, onBackHome }: GroupOrderPageProps) {
             </div>
           )}
 
-          {!me && group.status === "OPEN" && (
+          {(group.status === "CANCELLED" || isExpired) && (
+            <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm font-semibold text-rose-700">
+              {group.status === "CANCELLED"
+                ? "This group order was cancelled by the host. The share link is no longer active."
+                : "This group order link has expired and can no longer accept items."}
+            </div>
+          )}
+
+          {!me && group.status === "OPEN" && !isExpired && (
             <form
               onSubmit={handleJoin}
               className="space-y-4 rounded-2xl border border-orange-200 bg-white p-5 shadow-sm"
@@ -664,10 +774,11 @@ export function GroupOrderPage({ groupId, onBackHome }: GroupOrderPageProps) {
                   <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={() => setPreview(null)}
-                      className="flex-1 rounded-lg border border-stone-200 bg-white py-2 text-xs font-semibold text-stone-600"
+                      disabled={busy}
+                      onClick={() => void handleCancelPreview()}
+                      className="flex-1 rounded-lg border border-stone-200 bg-white py-2 text-xs font-semibold text-stone-600 hover:bg-stone-50 disabled:opacity-50"
                     >
-                      Cancel
+                      Cancel &amp; unlock
                     </button>
                     <button
                       type="button"

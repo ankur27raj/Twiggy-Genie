@@ -4,10 +4,12 @@ import { AppError } from "../lib/errors.js";
 import { optionalAuth, requireAuth } from "../middleware/auth.js";
 import {
   addGroupItem,
+  cancelGroupOrder,
   createGroupOrder,
   getGroupMenuForParticipant,
   getGroupOrderView,
   joinGroupOrder,
+  listHostGroupOrders,
   placeGroupOrder,
   previewGroupCheckout,
   removeGroupItem,
@@ -33,6 +35,7 @@ function extractGuestToken(req: Request): string | null {
 const createGroupSchema = z.object({
   restaurant_id: z.string().min(1),
   title: z.string().max(80).optional(),
+  expires_in_minutes: z.coerce.number().int().min(15).max(480).optional(),
 });
 
 const joinSchema = z.object({
@@ -55,13 +58,23 @@ const placeSchema = z.object({
   confirm_high_value: z.boolean().optional().default(false),
 });
 
+groupOrdersRouter.get("/", requireAuth, async (req, res, next) => {
+  try {
+    const groups = await listHostGroupOrders(req.user!);
+    res.json({ groups });
+  } catch (err) {
+    next(err);
+  }
+});
+
 groupOrdersRouter.post("/", requireAuth, async (req, res, next) => {
   try {
     const body = createGroupSchema.parse(req.body);
     const result = await createGroupOrder(
       req.user!,
       body.restaurant_id,
-      body.title
+      body.title,
+      body.expires_in_minutes
     );
     res.status(201).json(result);
   } catch (err) {
@@ -166,6 +179,15 @@ groupOrdersRouter.post("/:id/lock", requireAuth, async (req, res, next) => {
       String(req.params.id),
       body.locked
     );
+    res.json({ group });
+  } catch (err) {
+    next(err);
+  }
+});
+
+groupOrdersRouter.post("/:id/cancel", requireAuth, async (req, res, next) => {
+  try {
+    const group = await cancelGroupOrder(req.user!, String(req.params.id));
     res.json({ group });
   } catch (err) {
     next(err);

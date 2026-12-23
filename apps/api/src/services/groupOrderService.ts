@@ -201,7 +201,8 @@ export async function resolveGroupParticipant(
 export async function createGroupOrder(
   host: UserProfile,
   restaurantIdRaw: string,
-  titleRaw?: string
+  titleRaw?: string,
+  expiresInMinutes = GROUP_TTL_HOURS * 60
 ) {
   const restaurantId = restaurantIdRaw.trim().toUpperCase();
   const restRes = await query<{
@@ -227,9 +228,10 @@ export async function createGroupOrder(
     );
   }
 
+  const clampedMinutes = Math.min(Math.max(expiresInMinutes, 15), 480);
   const groupId = `grp_${crypto.randomBytes(6).toString("hex")}`;
   const title = titleRaw?.trim() || `${host.name.split(" ")[0]}'s group order`;
-  const expiresAt = new Date(Date.now() + GROUP_TTL_HOURS * 60 * 60 * 1000);
+  const expiresAt = new Date(Date.now() + clampedMinutes * 60 * 1000);
   const hostParticipantId = crypto.randomUUID();
 
   await withTransaction(async (client) => {
@@ -431,11 +433,16 @@ export async function getGroupOrderView(
 
   const sanitizedDesc = sanitizeMerchantText(group.restaurant_description);
 
+  const isExpired =
+    (group.status === "OPEN" || group.status === "LOCKED") &&
+    group.expires_at.getTime() <= Date.now();
+
   // Never expose Host's street address to anonymous/guest participants.
   return {
     id: group.id,
     title: group.title,
     status: group.status,
+    is_expired: isExpired,
     order_id: group.order_id,
     host_name: group.host_name.split(" ")[0],
     delivery_address: me?.is_host ? group.host_address : null,
@@ -510,6 +517,76 @@ export async function getGroupMenuForParticipant(
   };
 }
 
+export async function listHostGroupOrders(host: UserProfile) {
+  const res = await query<{
+    id: string;
+    title: string;
+    status: GroupOrderStatus;
+    restaurant_id: string;
+    restaurant_name: string;
+    restaurant_city: string;
+    order_id: string | null;
+    expires_at: Date;
+    created_at: Date;
+    participant_count: string;
+    item_count: string;
+    subtotal: string;
+  }>(
+    `SELECT
+       g.id,
+       g.title,
+       g.status,
+       g.restaurant_id,
+       r.name AS restaurant_name,
+       r.city AS restaurant_city,
+       g.order_id,
+       g.expires_at,
+       g.created_at,
+       COUNT(DISTINCT p.id)::text AS participant_count,
+       COALESCE(SUM(gi.quantity), 0)::text AS item_count,
+       COALESCE(SUM(gi.quantity * d.price), 0)::text AS subtotal
+     FROM group_orders g
+     JOIN restaurants r ON r.id = g.restaurant_id
+     LEFT JOIN group_participants p ON p.group_id = g.id
+     LEFT JOIN group_order_items gi ON gi.group_id = g.id AND gi.participant_id = p.id
+     LEFT JOIN dishes d ON d.id = gi.dish_id
+     WHERE g.host_user_id = $1
+     GROUP BY g.id, r.name, r.city
+     ORDER BY
+       CASE WHEN g.status IN ('OPEN', 'LOCKED') AND g.expires_at > NOW() THEN 0 ELSE 1 END ASC,
+       g.created_at DESC
+     LIMIT 20`,
+    [host.id]
+  );
+
+  const now = Date.now();
+  return res.rows.map((row) => {
+    const isExpired =
+      (row.status === "OPEN" || row.status === "LOCKED") &&
+      row.expires_at.getTime() <= now;
+    const subtotal = Number(row.subtotal);
+    const pricing = calculateOrderPricing(
+      subtotal > 0 ? [{ unit_price: subtotal, quantity: 1 }] : []
+    );
+    return {
+      id: row.id,
+      title: row.title,
+      status: isExpired ? ("CANCELLED" as GroupOrderStatus) : row.status,
+      is_expired: isExpired,
+      restaurant_id: row.restaurant_id,
+      restaurant_name: row.restaurant_name,
+      restaurant_city: row.restaurant_city,
+      order_id: row.order_id,
+      expires_at: row.expires_at.toISOString(),
+      created_at: row.created_at.toISOString(),
+      participant_count: Number(row.participant_count),
+      item_count: Number(row.item_count),
+      total: pricing.total,
+      share_path: `/group/${row.id}`,
+    };
+  });
+}
+
 export async function addGroupItem(
   groupId: string,
   participant: GroupParticipantContext,
@@ -517,6 +594,13 @@ export async function addGroupItem(
   quantity = 1
 ) {
   const group = await fetchGroupRow(groupId);
+  if (group.expires_at.getTime() <= Date.now()) {
+    throw new AppError(
+      409,
+      "CONFIRMATION_EXPIRED",
+      "This group order link has expired and can no longer be edited."
+    );
+  }
   if (group.status !== "OPEN") {
     throw new AppError(
       409,
@@ -642,16 +726,70 @@ export async function setGroupLockState(
       `Cannot change lock state for a ${group.status} group order.`
     );
   }
+  if (locked && group.expires_at.getTime() <= Date.now()) {
+    throw new AppError(
+      409,
+      "CONFIRMATION_EXPIRED",
+      "This group order link has expired."
+    );
+  }
 
   const nextStatus: GroupOrderStatus = locked ? "LOCKED" : "OPEN";
-  await query(
-    `UPDATE group_orders
-     SET status = $2,
-         confirmation_id = CASE WHEN $2 = 'OPEN' THEN NULL ELSE confirmation_id END,
-         updated_at = NOW()
-     WHERE id = $1`,
-    [group.id, nextStatus]
-  );
+  await withTransaction(async (client) => {
+    if (!locked && group.confirmation_id) {
+      await client.query(
+        `UPDATE order_confirmations SET invalidated_at = NOW() WHERE id = $1 AND used_at IS NULL`,
+        [group.confirmation_id]
+      );
+    }
+    await client.query(
+      `UPDATE group_orders
+       SET status = $2,
+           confirmation_id = CASE WHEN $2 = 'OPEN' THEN NULL ELSE confirmation_id END,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [group.id, nextStatus]
+    );
+  });
+
+  notifyGroup(group.id);
+  const hostParticipant = await resolveGroupParticipant(group.id, host, null);
+  return getGroupOrderView(group.id, hostParticipant);
+}
+
+export async function cancelGroupOrder(host: UserProfile, groupId: string) {
+  const group = await fetchGroupRow(groupId);
+  if (group.host_user_id !== host.id) {
+    throw new AppError(403, "FORBIDDEN", "Only the host can cancel this group order.");
+  }
+  if (group.status === "ORDERED") {
+    throw new AppError(
+      409,
+      "CONFLICT",
+      "This group order has already been placed. Cancel it from the Orders tab instead."
+    );
+  }
+  if (group.status === "CANCELLED") {
+    const hostParticipant = await resolveGroupParticipant(group.id, host, null);
+    return getGroupOrderView(group.id, hostParticipant);
+  }
+
+  await withTransaction(async (client) => {
+    if (group.confirmation_id) {
+      await client.query(
+        `UPDATE order_confirmations SET invalidated_at = NOW() WHERE id = $1 AND used_at IS NULL`,
+        [group.confirmation_id]
+      );
+    }
+    await client.query(
+      `UPDATE group_orders
+       SET status = 'CANCELLED',
+           confirmation_id = NULL,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [group.id]
+    );
+  });
 
   notifyGroup(group.id);
   const hostParticipant = await resolveGroupParticipant(group.id, host, null);
@@ -665,6 +803,13 @@ export async function previewGroupCheckout(host: UserProfile, groupId: string) {
   }
   if (group.status === "ORDERED" || group.status === "CANCELLED") {
     throw new AppError(409, "CONFLICT", `Group order is already ${group.status}.`);
+  }
+  if (group.expires_at.getTime() <= Date.now()) {
+    throw new AppError(
+      409,
+      "CONFIRMATION_EXPIRED",
+      "This group order link has expired."
+    );
   }
   if (!group.restaurant_is_open) {
     throw new AppError(

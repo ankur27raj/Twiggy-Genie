@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import {
+  Check,
   Clock,
+  Copy,
   Flame,
   Plus,
   Search,
@@ -18,10 +20,13 @@ import {
 } from "../types";
 import {
   addCartItem,
+  cancelGroupOrder,
   createGroupOrder,
   extractApiError,
   getRestaurantMenu,
+  listGroupOrders,
   searchRestaurants,
+  type GroupOrderSummary,
 } from "../lib/api";
 import { DietDot } from "./CartPanel";
 
@@ -83,17 +88,56 @@ export function BrowsePanel({
   };
 
   const [creatingGroup, setCreatingGroup] = useState(false);
+  const [groupExpiryMins, setGroupExpiryMins] = useState(120);
+  const [myGroups, setMyGroups] = useState<GroupOrderSummary[]>([]);
+  const [copiedGroupId, setCopiedGroupId] = useState<string | null>(null);
+
+  const loadGroups = async () => {
+    try {
+      const list = await listGroupOrders();
+      setMyGroups(list);
+    } catch {
+      // ignore non-critical
+    }
+  };
+
+  useEffect(() => {
+    void loadGroups();
+  }, [user.id]);
 
   const handleStartGroup = async (rest: RestaurantSummary) => {
     setCreatingGroup(true);
     setFeedback(null);
     try {
-      const { group } = await createGroupOrder(rest.id);
+      const { group } = await createGroupOrder(
+        rest.id,
+        undefined,
+        groupExpiryMins
+      );
       onOpenGroupOrder(group.id);
     } catch (err) {
       setFeedback({ kind: "err", text: extractApiError(err).message });
     } finally {
       setCreatingGroup(false);
+    }
+  };
+
+  const handleCancelGroup = async (groupId: string) => {
+    try {
+      await cancelGroupOrder(groupId);
+      await loadGroups();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCopyGroup = async (groupId: string) => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/group/${groupId}`);
+      setCopiedGroupId(groupId);
+      setTimeout(() => setCopiedGroupId(null), 2000);
+    } catch {
+      // ignore
     }
   };
 
@@ -112,8 +156,82 @@ export function BrowsePanel({
     }
   };
 
+  const activeGroups = myGroups.filter(
+    (g) => (g.status === "OPEN" || g.status === "LOCKED") && !g.is_expired
+  );
+
   return (
     <div className="space-y-4">
+      {/* Pending / active group orders banner so Host can always jump back in or cancel */}
+      {activeGroups.length > 0 && (
+        <div className="rounded-2xl border border-orange-200 bg-gradient-to-r from-orange-50/80 to-amber-50/50 p-3.5 shadow-sm">
+          <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-orange-800">
+            <Users className="h-4 w-4" />
+            Active Group Orders ({activeGroups.length})
+          </div>
+          <div className="space-y-2">
+            {activeGroups.map((g) => {
+              const minsLeft = Math.max(
+                1,
+                Math.ceil((new Date(g.expires_at).getTime() - Date.now()) / 60_000)
+              );
+              return (
+                <div
+                  key={g.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-100 bg-white px-3 py-2 text-xs"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-stone-900">{g.title}</span>
+                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                        {g.status}
+                      </span>
+                      <span className="text-[10px] text-amber-700">
+                        {minsLeft >= 60
+                          ? `${Math.floor(minsLeft / 60)}h ${minsLeft % 60}m left`
+                          : `${minsLeft}m left`}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-stone-500">
+                      {g.restaurant_name} · {g.participant_count} people ·{" "}
+                      {g.item_count} item(s) · ₹{g.total}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyGroup(g.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-2 py-1 text-[11px] font-semibold text-stone-600 hover:bg-stone-50"
+                    >
+                      {copiedGroupId === g.id ? (
+                        <Check className="h-3 w-3 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      Link
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCancelGroup(g.id)}
+                      className="rounded-lg border border-rose-200 px-2 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenGroupOrder(g.id)}
+                      className="rounded-lg bg-orange-500 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-orange-600"
+                    >
+                      Open →
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-stone-200/80 bg-white p-3 shadow-sm">
         <div className="relative min-w-[200px] flex-1">
@@ -255,15 +373,28 @@ export function BrowsePanel({
               </div>
               <div className="flex items-center gap-2">
                 {selected.is_open && (
-                  <button
-                    type="button"
-                    disabled={creatingGroup}
-                    onClick={() => void handleStartGroup(selected)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-3 py-1.5 text-xs font-bold text-orange-700 hover:bg-orange-100 disabled:opacity-50"
-                  >
-                    <Users className="h-3.5 w-3.5" />
-                    {creatingGroup ? "Creating…" : "Group Order"}
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <select
+                      value={groupExpiryMins}
+                      onChange={(e) => setGroupExpiryMins(Number(e.target.value))}
+                      title="Group link expiry"
+                      className="rounded-lg border border-stone-200 bg-white px-2 py-1.5 text-[11px] font-medium text-stone-600 outline-none"
+                    >
+                      <option value={30}>30m</option>
+                      <option value={60}>1h</option>
+                      <option value={120}>2h</option>
+                      <option value={240}>4h</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={creatingGroup}
+                      onClick={() => void handleStartGroup(selected)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-3 py-1.5 text-xs font-bold text-orange-700 hover:bg-orange-100 disabled:opacity-50"
+                    >
+                      <Users className="h-3.5 w-3.5" />
+                      {creatingGroup ? "Creating…" : "Group Order"}
+                    </button>
+                  </div>
                 )}
                 <button
                   onClick={() => setSelected(null)}

@@ -403,6 +403,7 @@ export interface GroupOrderView {
   id: string;
   title: string;
   status: "OPEN" | "LOCKED" | "ORDERED" | "CANCELLED";
+  is_expired?: boolean;
   order_id: string | null;
   host_name: string;
   delivery_address: string | null;
@@ -474,12 +475,44 @@ export function setStoredGroupToken(groupId: string, token: string | null): void
   }
 }
 
+export interface GroupOrderSummary {
+  id: string;
+  title: string;
+  status: "OPEN" | "LOCKED" | "ORDERED" | "CANCELLED";
+  is_expired: boolean;
+  restaurant_id: string;
+  restaurant_name: string;
+  restaurant_city: string;
+  order_id: string | null;
+  expires_at: string;
+  created_at: string;
+  participant_count: number;
+  item_count: number;
+  total: number;
+  share_path: string;
+}
+
+export async function listGroupOrders(): Promise<GroupOrderSummary[]> {
+  const { data } = await api.get("/api/groups");
+  return data.groups;
+}
+
 export async function createGroupOrder(
   restaurant_id: string,
-  title?: string
+  title?: string,
+  expires_in_minutes = 120
 ): Promise<{ group: GroupOrderView; share_path: string }> {
-  const { data } = await api.post("/api/groups", { restaurant_id, title });
+  const { data } = await api.post("/api/groups", {
+    restaurant_id,
+    title,
+    expires_in_minutes,
+  });
   return data;
+}
+
+export async function cancelGroupOrder(groupId: string): Promise<GroupOrderView> {
+  const { data } = await api.post(`/api/groups/${groupId}/cancel`);
+  return data.group;
 }
 
 export async function fetchGroupOrder(
