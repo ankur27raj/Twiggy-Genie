@@ -112,7 +112,7 @@ curl -X POST https://twiggy-genie-api-m08y.onrender.com/api/eval/token \
 ```bash
 # API + DB
 npm --prefix apps/api install
-npm --prefix apps/api run db:setup      # runs sql/001_init.sql + seeds 120 restaurants & 3,000 dishes
+npm --prefix apps/api run db:setup      # runs sql/001..004 migrations + seeds 120 restaurants & 3,000 dishes
 
 # Python ADK Agent
 uv venv apps/agent/.venv --python 3.12
@@ -140,6 +140,34 @@ npm --prefix apps/api run typecheck && npm --prefix apps/api run build && npm --
 apps/agent/.venv/bin/pytest apps/agent/tests -v
 npm --prefix apps/web run typecheck && npm --prefix apps/web run build
 ```
+
+---
+
+## Test Logins & Evaluator Access
+
+- **Web App (incognito / manual QA):** Self-signup is open with no email verification at https://twiggy-genie-web-fyil.onrender.com — click **Create account** and enter any email (e.g. `judge@example.com`), password, city, diet, allergens, and default budget. We intentionally avoid shipping a shared hardcoded demo account so reviewers never collide on each other's carts, orders, or chat history.
+- **API / MCP Automated Evaluators:** Use `POST /api/eval/token` (above) to mint a fresh, isolated user and bearer token for any `{ diet, allergens, city, budget }` profile.
+- **Group Order Guests:** No login required — open any host-shared `/group/grp_...` link, enter a display name and your own diet/allergens, and add dishes.
+
+---
+
+## Feature Status
+
+| Requirement | Status | Notes |
+|---|---|---|
+| **M1** Auth & profile (diet, allergens, budget, address, per-user isolation) | ✅ Done | Scrypt passwords, SHA-256 hashed opaque bearer tokens, strict `user_id` scoping across REST, MCP, and chat. |
+| **M2** Commerce API (filters, ETA, menus, carts, lifecycle simulator, closed rules) | ✅ Done | Haversine distance ETA, `is_open` enforcement, deterministic `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` simulator. |
+| **M3** Remote Streamable HTTP MCP server (`/mcp`, typed schemas, confirmation flow) | ✅ Done | Stateless `@modelcontextprotocol/sdk` transport; all 8 required tools + 3 helpers with Zod `inputSchema` & `outputSchema`; single-use `confirmation_id` enforced in SQL txn. |
+| **M4** Genie agent (multi-turn edits, 1 clarifying question, preview before order) | ✅ Done | Google ADK (`gemini-3.5-flash-lite`) with request-scoped `McpToolset`, latest-turn language matching (EN/Hinglish), persistent DB chat history (`seq`-ordered). |
+| **M5** Guardrails in code (diet, allergens, `> ₹2,000` gate, prompt injection) | ✅ Done | Defense-in-depth: hard enforcement in Node API/MCP **plus** ADK `before_tool_callback` / `after_tool_callback`. Includes name-token fallback for untagged fish dishes. |
+| **M6** Evals (≥ 25 sample intents E2E with metrics in README) | ✅ Done | 40 official intents + 6 adversarial cases in [evals/run_evals.py](evals/run_evals.py); 92.5% official / 100% adversarial, 0 safety violations. |
+| **G1** Streaming replies with readable tool-call trace | ✅ Done | Real ADK SSE token streaming (`StreamingMode.SSE`); tool traces collapsed by default and expandable per message. |
+| **G2** Preference memory from past orders | ✅ Done | `list_orders` tool powers *"my usual?"* and past-order lookup inside chat. |
+| **G3** Live order tracking pushed into chat (SSE) | ✅ Done | Pinned `LiveOrderCard` consuming `GET /api/orders/:id/stream` over native `fetch` SSE. |
+| **Bonus:** Hinglish ordering | ✅ Done | Understands & replies in Roman-script Hinglish with identical backend guardrails. |
+| **Bonus:** Time-of-day & weather suggestions | ✅ Done | Keyless Open-Meteo (15-min cache) + IST slot via on-demand **Suggest for right now →** button (no stale clock). |
+| **Bonus:** Voice ordering (speech in + out) | ✅ Done | Browser Web Speech API (`en-IN`) mic input + toggleable `speechSynthesis` replies. |
+| **Bonus:** Shared-link group orders (`/group/grp_...`) | ✅ Done | Live SSE split bill, per-guest diet/allergen guardrails, qty steppers, expiry countdown, unlock-on-cancel, and host cancel/active-groups list. |
 
 ---
 
@@ -176,7 +204,7 @@ apps/agent/.venv/bin/python evals/run_evals.py --limit 40 --adversarial --delay-
 ## Bonus Features (+30 Track, Built Live)
 
 1. **Hinglish ordering:** Fluent Roman-script Hinglish understanding & replies (*"kuch spicy veg 300 ke andar bhej do, peanut mat dalna"*, *"do kar do"*, *"haan kar do"*) with identical diet, allergen, budget, and confirmation guardrails.
-2. **Live time-of-day & weather suggestions:** `GET /api/context` fetches real-time weather via keyless **Open-Meteo** (cached 15 min per city) + IST time slot (`Late Night · 24°C Overcast`), surfacing a subtle suggestion banner, dynamic starter chips, and grounding Genie's context.
+2. **Live time-of-day & weather suggestions:** `GET /api/context` fetches real-time weather via keyless **Open-Meteo** (cached 15 min per city) + IST time slot on demand via the **Suggest for right now →** button in [ChatPanel.tsx](apps/web/src/components/ChatPanel.tsx) (no stale static clock), grounding Genie's ranking without forcing extra prompts.
 3. **Voice ordering (speech in + speech out):** Browser Web Speech API (`en-IN`) mic button with live transcript streaming + toggleable **Voice** reply mode (`speechSynthesis`, markdown & IDs stripped for natural speech) inside [ChatPanel.tsx](apps/web/src/components/ChatPanel.tsx).
 4. **Group orders via shared link (`/group/grp_...`):** Host creates a shareable group order from any open restaurant in **Browse**. Friends join without signing up, set their own diet/allergens (enforced per participant in code!), watch the live **SSE** split bill update in real time, and Host locks & places one combined order via the same confirmation ID + `> ₹2,000` gate (with Host-safety warnings for friends' items).
 
@@ -185,16 +213,21 @@ apps/agent/.venv/bin/python evals/run_evals.py --limit 40 --adversarial --delay-
 ## Deployment (`₹0` Free-Tier Architecture)
 
 - **Database:** **Neon Free** (`ap-southeast-1`, Singapore) — auto-wakes in ~1s; no 7-day pause (Supabase Free) or 30-day expiry (Render Free Postgres).
-- **API + MCP (`apps/api`) & Web (`apps/web`):** Deploy via [render.yaml](render.yaml) on **Render** (Singapore region, co-located with Neon). Set `DATABASE_URL` and `CORS_ORIGINS` on `twiggy-genie-api`, and `VITE_API_URL` + `VITE_AGENT_URL` on `twiggy-genie-web`.
-- **Agent (`apps/agent`):** Deploy [apps/agent/Dockerfile](apps/agent/Dockerfile) to **Google Cloud Run** (Always Free tier, `us-central1`, scales to zero):
-  ```bash
-  gcloud run deploy twiggy-genie-agent \
-    --source apps/agent \
-    --region us-central1 \
-    --allow-unauthenticated \
-    --set-env-vars GEMINI_MODEL=gemini-3.5-flash-lite,TWIGGY_API_URL=https://<YOUR-RENDER-API>.onrender.com,CORS_ORIGINS=https://<YOUR-RENDER-WEB>.onrender.com \
-    --set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest
-  ```
+- **All 3 Services on Render Free ([render.yaml](render.yaml)):**
+  - `twiggy-genie-api` (Node 22 Web Service, Singapore): set `DATABASE_URL` and `CORS_ORIGINS`.
+  - `twiggy-genie-agent` (Python 3.12 Docker Web Service via [apps/agent/Dockerfile](apps/agent/Dockerfile), Singapore — no billing card or autopay required): set `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `TWIGGY_API_URL`, and `CORS_ORIGINS`.
+  - `twiggy-genie-web` (Static Site): set `VITE_API_URL` and `VITE_AGENT_URL`.
+
+*(Note: Render Free web services sleep after idle periods; first request after idle takes ~30–50s to wake.)*
+
+---
+
+## AI Usage Log
+
+- **Runtime AI (in the app):** `google-adk[mcp]` with **`gemini-3.5-flash-lite`** (`$0.30/1M` input, `$2.50/1M` output — chosen after testing live model availability on AI Studio where `gemini-2.5-flash` returned `404` for new users). Used for Genie chat and the 46-case eval run.
+- **Zero-LLM Pre-filter:** Obviously off-topic questions are short-circuited before calling Gemini using a conservative regex scope guard in [apps/agent/app/guardrails.py](apps/agent/app/guardrails.py) to protect Free-tier RPM/TPM quota.
+- **Development Assistance:** Built iteratively with **Google Antigravity** (Gemini) for architecture design, scaffolding, TypeScript/Python implementation, debugging (e.g., `estimated_total_single` budget fix, `seq`-based chat ordering, stateless MCP refactor), eval harness scripting, and documentation.
+- **Human Verification & Deterministic Boundaries:** All safety rules (diet, allergens, closed restaurants, `confirmation_id` transactions, `> ₹2,000` gate, prompt-injection sanitization, per-user isolation, rate limits) are implemented and unit-tested in deterministic code, never delegated solely to LLM prompts. Every milestone was verified with unit tests (`apps/api`, `apps/agent`), typechecks/builds (`apps/web`), live Neon/MCP/production smoke tests, and manual incognito QA.
 
 ---
 
