@@ -56,6 +56,8 @@ curl -X POST https://twiggy-genie-api-m08y.onrender.com/api/eval/token \
   }
   ```
 - Pass the token as `Authorization: Bearer <token>` to **both** `/api/*` and `/mcp`.
+- **How the profile is created:** Each `POST /api/eval/token` call dynamically inserts a brand-new isolated user (`eval_<uuid>@twiggy.local`, name `Eval User (<city>)`, city-centroid address/coords, `is_eval: true`, random throwaway password) and mints a `twg_eval_...` token (SHA-256 hashed in `auth_tokens`, **24-hour TTL**).
+- **Using your own real account instead:** `/mcp` accepts *any* valid bearer token from `auth_tokens` — you can also call `POST /api/auth/login` with your web app email & password to get a `twg_...` token (**7-day TTL**) and use that in your MCP client.
 
 ### 2. Connect Over MCP (`POST /mcp`, Streamable HTTP)
 
@@ -79,19 +81,48 @@ curl -X POST https://twiggy-genie-api-m08y.onrender.com/api/eval/token \
 3. URL: `https://twiggy-genie-api-m08y.onrender.com/mcp` (or `http://localhost:4000/mcp` locally)
 4. Header: `Authorization: Bearer <token from POST /api/eval/token>`
 
-**Claude Desktop / Cursor config (`mcpServers`):**
+**Cursor / Windsurf / remote-HTTP `mcpServers` config:**
 ```json
 {
   "mcpServers": {
     "twiggy-genie": {
       "url": "https://twiggy-genie-api-m08y.onrender.com/mcp",
       "headers": {
-        "Authorization": "Bearer <YOUR_TEST_TOKEN>"
+        "Authorization": "Bearer <YOUR_TOKEN>"
       }
     }
   }
 }
 ```
+
+**Claude Desktop (stdio bridge via `mcp-remote`, if your version doesn't accept remote URLs directly):**
+```json
+{
+  "mcpServers": {
+    "twiggy-genie": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://twiggy-genie-api-m08y.onrender.com/mcp",
+        "--header",
+        "Authorization: Bearer <YOUR_TOKEN>"
+      ]
+    }
+  }
+}
+```
+
+**Direct `curl` check (`tools/list`):**
+```bash
+curl -X POST https://twiggy-genie-api-m08y.onrender.com/mcp \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Authorization: Bearer <YOUR_TOKEN>" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+*(Note: stateless Streamable HTTP — no `Mcp-Session-Id` required. Rate limit: 120 req/min per token; first call after Render Free idle sleep takes ~30–50s to wake.)*
 
 ---
 
